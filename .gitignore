@@ -1,0 +1,32 @@
+__pycache__/
+*.pyc
+*.pyo
+.env
+.env.*
+*.pem
+*.log
+/tmp/
+node_modules/
+.DS_Store
+/venv/
+*.egg-info/
+/dist/
+*.tar.gz
+
+# --- Python tooling / caches ---
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+build/
+
+# --- Editors / IDEs ---
+.idea/
+.vscode/
+
+# Security scanner tool and its scan output: local only, never published. The issue
+# list (.srt/issues.json) is tracked: it holds the reviewed suppressions.
+.srt/*
+!.srt/issues.json

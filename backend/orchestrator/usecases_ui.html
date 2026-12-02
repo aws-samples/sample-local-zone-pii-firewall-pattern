@@ -1,0 +1,901 @@
+<!--
+ Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+ SPDX-License-Identifier: MIT-0
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="referrer" content="strict-origin-when-cross-origin" />
+<title>PII Firewall — Use Cases</title>
+
+<!-- ======================================================================
+     USE CASES UI  (Istanbul Bridge Pattern)
+
+     A gallery of three industry demos — Telecom/IoT digital twin, Healthcare
+     (PHI) and Education (student records) — that run REAL documents through the
+     REAL Layer 1 pipeline:
+
+        1. Pick a sample -> the browser fetches the actual sample PDF SAME-ORIGIN
+           (GET /use-cases/samples/<name>) and renders it with PDF.js (Before).
+        2. Press "Process" -> the PDF is POSTed to POST /upload, which rasterizes
+           the pages, detects PII (GLiNER + PaddleOCR + Gemma vision + Bedrock) and
+           burns opaque black boxes over every detected identifier.
+        3. The redacted rendition is fetched back SAME-ORIGIN
+           (GET /upload/<job>/redacted) and rendered with PDF.js (After).
+
+     Served by the backend at GET /use-cases and reached ONLY through the public
+     ALB (same-origin, gated by the ALB Cognito session) — identical serving
+     model to chat_ui.html / admin_ui.html / architecture_ui.html. Because the
+     page, the sample assets and /upload all share the ALB origin, the browser's
+     fetches carry the ALB session cookie with no CORS. Runtime config (signed-in
+     user, logout URL) is injected server-side into the #pf-config element below.
+
+     The sample documents contain entirely SYNTHETIC Turkish PII.
+
+     XSS: all dynamic text is rendered via textContent / createElement (never
+     innerHTML), mirroring the rest of the codebase.
+     ====================================================================== -->
+<script id="pf-config" type="application/json">__PIIFW_CONFIG_JSON__</script>
+
+<!-- PDF.js (pinned + SRI). If the CDN is unreachable the page falls back to the
+     browser's native PDF viewer (an <iframe>), so the demo still works. -->
+<script
+  src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"
+  integrity="sha512-q+4liFwdPC/bNdhUpZx6aXDx/h77yEQtn4I1slHydcbZK34nLaR3cAeYSJshoxIOq3mjEf7xJE8YWIUHMn+oCQ=="
+  crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+
+<style>
+  :root {
+    /* Palette shared with chat_ui.html / admin_ui.html / architecture_ui.html. */
+    --bg: #0e0f13;
+    --surface: #171922;
+    --surface-2: #1e212d;
+    --surface-3: #262a38;
+    --border: #2b2f3d;
+    --border-strong: #3a4055;
+    --text: #e7e9ee;
+    --muted: #9aa3b2;
+    --faint: #6b7280;
+    --accent: #6d7cff;
+    --accent-strong: #5865f2;
+
+    --danger-bg: rgba(244, 63, 94, 0.12);
+    --danger-border: rgba(244, 63, 94, 0.45);
+    --danger-text: #fda4af;
+    --danger-solid: #f43f5e;
+
+    --warn-bg: rgba(245, 158, 11, 0.12);
+    --warn-border: rgba(245, 158, 11, 0.40);
+    --warn-text: #fcd34d;
+    --warn-solid: #f59e0b;
+
+    --ok-bg: rgba(34, 197, 94, 0.12);
+    --ok-border: rgba(34, 197, 94, 0.40);
+    --ok-text: #86efac;
+    --ok-solid: #22c55e;
+
+    --info-bg: rgba(109, 124, 255, 0.14);
+    --info-border: rgba(109, 124, 255, 0.45);
+
+    --radius: 14px;
+    --radius-sm: 9px;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 14.5px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    min-height: 100dvh;
+  }
+  a { color: var(--accent); }
+
+  /* ---------- Header ---------- */
+  header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 18px; border-bottom: 1px solid var(--border);
+    background: linear-gradient(180deg, var(--surface) 0%, rgba(23,25,34,0.9) 100%);
+    position: sticky; top: 0; z-index: 30;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .brand .logo {
+    width: 30px; height: 30px; border-radius: 8px;
+    display: grid; place-items: center;
+    background: linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%);
+    font-size: 17px; flex: 0 0 auto;
+  }
+  .brand .titles { min-width: 0; }
+  .brand h1 { font-size: 15px; margin: 0; font-weight: 600; letter-spacing: 0.2px; }
+  .brand .sub { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .spacer { flex: 1 1 auto; }
+  .user-chip {
+    font-size: 12.5px; color: var(--muted);
+    max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .btn {
+    appearance: none; border: 1px solid var(--border); background: var(--surface-2);
+    color: var(--text); border-radius: var(--radius-sm); padding: 7px 12px; font-size: 13px;
+    cursor: pointer; font-family: inherit; transition: background .15s, border-color .15s, opacity .15s;
+    white-space: nowrap;
+  }
+  .btn:hover { background: var(--surface-3); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .btn-ghost { background: transparent; }
+  .btn-primary { background: linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%); border: none; color: #fff; }
+  .btn-sm { padding: 6px 11px; font-size: 12.5px; }
+
+  /* Sample-document selector — matches the button surface + dark theme. */
+  .uc-select {
+    appearance: none; -webkit-appearance: none;
+    border: 1px solid var(--border); background-color: var(--surface-2);
+    color: var(--text); border-radius: var(--radius-sm);
+    padding: 7px 32px 7px 12px; font-size: 13px; font-family: inherit;
+    line-height: 1.2; cursor: pointer; max-width: 280px;
+    transition: background-color .15s, border-color .15s;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'><path fill='none' stroke='%239aa3b2' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' d='M2.5 4.5l3.5 3.5 3.5-3.5'/></svg>");
+    background-repeat: no-repeat; background-position: right 11px center;
+  }
+  .uc-select:hover { background-color: var(--surface-3); border-color: var(--border-strong); }
+  .uc-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .uc-select option { background: var(--surface-2); color: var(--text); }
+
+  /* ---------- Unified top navigation ---------- */
+  .top-nav { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
+  .top-nav a {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 7px 13px; border-radius: 9px; line-height: 1;
+    font-size: 13.5px; font-weight: 500; text-decoration: none;
+    color: var(--muted); border: 1px solid transparent; white-space: nowrap;
+    transition: background .15s, color .15s, border-color .15s;
+  }
+  .top-nav a:hover { background: var(--surface-2); color: var(--text); }
+  .top-nav a.active {
+    background: rgba(109, 124, 255, 0.14);
+    color: var(--text);
+    border-color: rgba(109, 124, 255, 0.45);
+  }
+  .top-nav a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .top-nav .nav-ico { font-size: 15px; line-height: 1; }
+  @media (max-width: 760px) {
+    .brand .sub { display: none; }
+    .user-chip { display: none; }
+    .top-nav a { padding: 7px 10px; }
+    .top-nav .nav-label { display: none; }
+  }
+
+  /* ---------- Page layout ---------- */
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 22px 22px 64px; }
+  .page-head { margin: 4px 0 18px; }
+  .page-head h2 { margin: 0 0 5px; font-size: 22px; font-weight: 650; }
+  .page-head p { margin: 0; color: var(--muted); font-size: 14px; max-width: 860px; }
+
+  /* ---------- Use-case tabs ---------- */
+  .uc-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 20px; }
+  @media (max-width: 720px) { .uc-tabs { grid-template-columns: 1fr; } }
+  .uc-tab {
+    appearance: none; cursor: pointer; font-family: inherit; text-align: left;
+    display: flex; align-items: center; gap: 12px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 13px;
+    padding: 13px 15px; color: var(--text);
+    transition: transform .12s ease, border-color .15s, box-shadow .15s, background .15s;
+  }
+  .uc-tab:hover { border-color: var(--accent); transform: translateY(-2px); background: var(--surface-2); }
+  .uc-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .uc-tab.active {
+    border-color: rgba(109,124,255,0.55);
+    background: rgba(109,124,255,0.10);
+    box-shadow: 0 0 0 1px rgba(109,124,255,0.35);
+  }
+  .uc-tab-ico {
+    width: 42px; height: 42px; border-radius: 11px; flex: 0 0 auto; display: grid; place-items: center;
+    font-size: 23px; background: var(--surface-2); border: 1px solid var(--border);
+  }
+  .uc-tab.active .uc-tab-ico { background: var(--surface-3); border-color: var(--border-strong); }
+  .uc-tab-meta { display: flex; flex-direction: column; min-width: 0; }
+  .uc-tab-title { font-weight: 650; font-size: 14.5px; line-height: 1.2; }
+  .uc-tab-sector { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+
+  /* ---------- Demo card ---------- */
+  .demo-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 18px 18px 20px; }
+  .demo-head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+  .demo-head h3 { margin: 0; font-size: 18px; font-weight: 650; }
+  .demo-tag {
+    font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--accent);
+    background: var(--info-bg); border: 1px solid var(--info-border); border-radius: 999px; padding: 3px 10px;
+    align-self: center;
+  }
+  .demo-desc { color: var(--muted); font-size: 13.5px; margin: 8px 0 0; max-width: 820px; }
+
+  /* Controls */
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin: 16px 0 6px; }
+  .controls .grow { flex: 1 1 auto; }
+  .source-tag { font-size: 12px; color: var(--faint); font-family: var(--mono); }
+
+  .notice { margin: 10px 0 0; font-size: 12.5px; border-radius: 10px; padding: 0; }
+  .notice.show { padding: 9px 12px; border: 1px solid var(--border); }
+  .notice.warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn-text); }
+  .notice.err  { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger-text); }
+  .notice.info { background: var(--info-bg); border-color: var(--info-border); color: var(--text); }
+
+  /* Legend */
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); margin: 14px 0 4px; }
+  .legend .li { display: inline-flex; align-items: center; gap: 6px; }
+  .legend .sw { width: 12px; height: 12px; border-radius: 4px; border: 1px solid var(--border-strong); }
+
+  /* Before / After panels */
+  .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 8px; }
+  @media (max-width: 820px) { .panels { grid-template-columns: 1fr; } }
+  .panel { border: 1px solid var(--border); border-radius: 13px; background: var(--surface-2); overflow: hidden; }
+  .panel-head {
+    display: flex; align-items: center; gap: 8px; padding: 10px 13px;
+    border-bottom: 1px solid var(--border); font-size: 12.5px; font-weight: 600; letter-spacing: .3px;
+  }
+  .panel-before .panel-head { color: var(--danger-text); background: rgba(244,63,94,0.06); }
+  .panel-after  .panel-head { color: var(--ok-text); background: rgba(34,197,94,0.06); }
+  .panel-head .p-ico { font-size: 14px; }
+  .panel-head .p-note { margin-left: auto; font-weight: 500; color: var(--faint); font-size: 11px; letter-spacing: 0; }
+
+  /* Document viewers (PDF.js canvases, or a native <iframe>/<img> fallback) */
+  .doc-view {
+    padding: 12px; min-height: 340px; max-height: 580px; overflow: auto;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+  }
+  .pdf-page, .doc-img {
+    max-width: 100%; height: auto; border-radius: 6px; background: #fff;
+    box-shadow: 0 1px 2px rgba(0,0,0,.5), 0 0 0 1px var(--border);
+  }
+  .doc-frame { width: 100%; height: 540px; border: 0; border-radius: 6px; background: #fff; }
+  .doc-empty { color: var(--faint); font-family: var(--font); font-size: 13px; line-height: 1.6; text-align: center; margin: auto; padding: 28px 14px; }
+  .doc-loading { color: var(--muted); font-size: 13px; display: inline-flex; gap: 9px; align-items: center; margin: auto; padding: 24px; }
+  .spinner { width: 15px; height: 15px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: pf-spin .8s linear infinite; flex: 0 0 auto; }
+  @keyframes pf-spin { to { transform: rotate(360deg); } }
+
+  /* Status indicator */
+  .status { margin-top: 16px; border: 1px solid var(--border); border-radius: 13px; background: var(--surface-2); padding: 14px 15px; }
+  .status-title { font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); margin-bottom: 10px; }
+  .status-empty { color: var(--faint); font-size: 13px; }
+  .status-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 13.5px; }
+  .pill { border-radius: 999px; padding: 2px 10px; font-size: 12px; border: 1px solid var(--border); white-space: nowrap; }
+  .pill-block  { background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger-border); }
+  .pill-info   { background: var(--info-bg); color: var(--accent); border-color: var(--info-border); }
+  .pill-ok     { background: var(--ok-bg); color: var(--ok-text); border-color: var(--ok-border); }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 8px;
+    border: 1px solid var(--border); border-radius: 10px; padding: 6px 10px; font-size: 12.5px;
+    background: var(--surface);
+  }
+  .chip-type { font-weight: 600; }
+  .chip-action { font-size: 10.5px; letter-spacing: .4px; border-radius: 5px; padding: 1px 6px; background: var(--danger-bg); color: var(--danger-text); }
+  .chip-count { color: var(--faint); font-family: var(--mono); font-size: 11.5px; }
+
+  /* Footnote */
+  .foot-note {
+    margin-top: 18px; font-size: 12px; color: var(--faint); line-height: 1.6;
+    border-top: 1px solid var(--border); padding-top: 14px;
+  }
+  .foot-note code { font-family: var(--mono); color: var(--muted); }
+
+  /* ---------- Gate overlay (session expired) ---------- */
+  #gate { position: fixed; inset: 0; z-index: 80; display: none; place-items: center;
+    background: radial-gradient(1200px 600px at 50% -10%, #1a1e2b 0%, var(--bg) 60%); padding: 24px; }
+  #gate.show { display: grid; }
+  .gate-card { width: 100%; max-width: 420px; text-align: center; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 18px; padding: 34px 28px; }
+  .gate-card .logo-lg { width: 56px; height: 56px; border-radius: 14px; margin: 0 auto 16px; display: grid; place-items: center; font-size: 28px;
+    background: linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%); }
+  .gate-card h2 { margin: 0 0 6px; font-size: 20px; }
+  .gate-card p { margin: 0 0 20px; color: var(--muted); font-size: 14px; }
+
+  .doc-view::-webkit-scrollbar { width: 10px; }
+  .doc-view::-webkit-scrollbar-thumb { background: var(--surface-3); border-radius: 8px; border: 3px solid var(--surface-2); }
+</style>
+</head>
+<body>
+
+  <header>
+    <div class="brand">
+      <div class="logo" aria-hidden="true">🛡️</div>
+      <div class="titles">
+        <h1>PII Firewall</h1>
+        <div class="sub">Istanbul Bridge · industry use cases</div>
+      </div>
+    </div>
+    <nav class="top-nav" aria-label="Primary">
+      <a href="/" title="Chat"><span class="nav-ico" aria-hidden="true">💬</span><span class="nav-label">Chat</span></a>
+      <a href="/admin" title="Admin"><span class="nav-ico" aria-hidden="true">🛠️</span><span class="nav-label">Admin</span></a>
+      <a href="/architecture" title="Architecture"><span class="nav-ico" aria-hidden="true">🗺️</span><span class="nav-label">Architecture</span></a>
+      <a href="/use-cases" class="active" aria-current="page" title="Use Cases"><span class="nav-ico" aria-hidden="true">🧩</span><span class="nav-label">Use Cases</span></a>
+    </nav>
+    <div class="spacer"></div>
+    <span class="user-chip" id="userChip"></span>
+    <button class="btn btn-ghost" id="logoutBtn" title="Sign out">Log out</button>
+  </header>
+
+  <div class="wrap">
+    <div class="page-head">
+      <h2>Industry use cases</h2>
+      <p>Three sovereign-data scenarios showing the PII Firewall's Layer 1 document pipeline end to end. Pick a scenario and one of its sample documents (or upload your own PDF / image), preview the real file, then press <strong>Process</strong> to send it through <code>POST /upload</code> — the firewall rasterizes each page, detects personal data and burns opaque boxes over every identifier before anything leaves the boundary.</p>
+    </div>
+
+    <!-- Use-case selector (three cards / tabs) -->
+    <div class="uc-tabs" id="ucTabs" role="tablist" aria-label="Use cases"></div>
+
+    <!-- Active demo -->
+    <section class="demo-card" aria-label="Use case demo">
+      <div class="demo-head">
+        <h3 id="ucTitle">—</h3>
+        <span class="demo-tag" id="ucTag">—</span>
+      </div>
+      <p class="demo-desc" id="ucDesc">—</p>
+
+      <div class="controls">
+        <select class="uc-select" id="sampleSelect" aria-label="Sample document"></select>
+        <button class="btn btn-sm" id="loadSampleBtn" type="button">Load</button>
+        <button class="btn btn-primary btn-sm" id="processBtn" type="button" disabled>Process</button>
+        <button class="btn btn-sm" id="uploadBtn" type="button">Upload</button>
+        <button class="btn btn-sm" id="resetBtn" type="button">Reset</button>
+        <div class="grow"></div>
+        <span class="source-tag" id="sourceTag"></span>
+        <input type="file" id="fileInput" accept=".pdf,application/pdf,image/png,image/jpeg,image/jpg,image/tiff,image/webp" hidden />
+      </div>
+      <div class="notice" id="notice" role="status"></div>
+
+      <div class="legend">
+        <span class="li"><span class="sw" style="background:#fff"></span> Before — original document</span>
+        <span class="li"><span class="sw" style="background:#000"></span> After — detected PII burned under opaque boxes</span>
+      </div>
+
+      <div class="panels">
+        <div class="panel panel-before">
+          <div class="panel-head"><span class="p-ico" aria-hidden="true">📥</span> Before — original <span class="p-note">rendered with PDF.js</span></div>
+          <div class="doc-view" id="beforeView"></div>
+        </div>
+        <div class="panel panel-after">
+          <div class="panel-head"><span class="p-ico" aria-hidden="true">📤</span> After — redacted <span class="p-note">from /upload</span></div>
+          <div class="doc-view" id="afterView"></div>
+        </div>
+      </div>
+
+      <div class="status" aria-live="polite">
+        <div class="status-title">Detection &amp; redaction status</div>
+        <div id="statusBox"></div>
+      </div>
+
+      <div class="foot-note">
+        This page runs the <strong>real</strong> Layer 1 pipeline. The sample is fetched same-origin and rendered with PDF.js; <strong>Process</strong> POSTs it to <code>POST /upload</code>, which rasterizes the pages, detects PII with the production detectors (GLiNER + PaddleOCR + the Gemma 4 E2B vision model + Amazon Bedrock) and burns irreversible black boxes (<code>REDACTION_MODE=box</code>) over every detected identifier. The original (PII-bearing) file is retained only inside the VPC-only documents bucket; only the redacted rendition is surfaced here. Sample documents contain entirely <strong>synthetic</strong> personal data.
+      </div>
+    </section>
+  </div>
+
+  <!-- Session-expired overlay (same behavior as chat/admin/architecture) -->
+  <div id="gate" role="dialog" aria-modal="true">
+    <div class="gate-card">
+      <div class="logo-lg" aria-hidden="true">🛡️</div>
+      <h2>Session expired</h2>
+      <p>Your secure session has ended. Reload the page to sign in again.</p>
+      <button class="btn btn-primary" id="reloadBtn" style="width:100%">Reload &amp; sign in</button>
+    </div>
+  </div>
+
+  <noscript><p style="padding:24px;text-align:center;">The Use Cases demos are interactive and require JavaScript.</p></noscript>
+
+<script>
+"use strict";
+/* =======================================================================
+   PII Firewall — Use Cases view.
+
+   Real document pipeline: fetch a sample PDF same-origin -> render (PDF.js) ->
+   POST to /upload -> poll -> fetch the redacted rendition same-origin -> render.
+   Server-injected runtime config (#pf-config) provides the signed-in user chip
+   + logout URL. All dynamic text is written with textContent / createElement
+   (never innerHTML) to stay XSS-safe.
+   =======================================================================*/
+
+// ---- Server-injected runtime config -----------------------------------
+const CFG = (function () {
+  try { return JSON.parse(document.getElementById('pf-config').textContent || '{}'); }
+  catch (e) { return {}; }
+})();
+
+// ---- PDF.js worker (best-effort; falls back to main-thread if it fails) --
+const PDFJS = window.pdfjsLib || null;
+if (PDFJS) {
+  try {
+    PDFJS.GlobalWorkerOptions.workerSrc =
+      'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  } catch (e) { /* non-fatal */ }
+}
+
+// ---- Tiny DOM helpers (textContent only) --------------------------------
+function el(tag, opts) {
+  const node = document.createElement(tag);
+  const o = opts || {};
+  for (const k in o) {
+    if (!Object.prototype.hasOwnProperty.call(o, k)) continue;
+    if (k === 'class') node.className = o[k];
+    else if (k === 'text') node.textContent = o[k];
+    else node.setAttribute(k, o[k]);
+  }
+  for (let i = 2; i < arguments.length; i++) {
+    const c = arguments[i];
+    if (c == null || c === false) continue;
+    node.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+  }
+  return node;
+}
+const $ = function (id) { return document.getElementById(id); };
+function clear(n) { while (n && n.firstChild) n.removeChild(n.firstChild); }
+function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+// ---- Human-friendly labels for detector entity types --------------------
+const TYPE_LABELS = {
+  TC_KIMLIK: 'TC Kimlik No', NATIONAL_ID: 'National ID',
+  NAME: 'Name (Person)', PERSON: 'Name (Person)',
+  ADDRESS: 'Address', LOCATION: 'Location', ORG: 'Institution', ORGANIZATION: 'Organization',
+  EMAIL: 'Email', TR_PHONE: 'Phone (+90)', PHONE: 'Phone', PHONE_NUMBER: 'Phone',
+  DATE_OF_BIRTH: 'Date of Birth', DATE: 'Date',
+  INTERNATIONAL_BANK_ACCOUNT_NUMBER: 'IBAN', IBAN: 'IBAN', BANK_ACCOUNT_NUMBER: 'Bank Account',
+  CREDIT_DEBIT_CARD_NUMBER: 'Credit Card', CREDIT_CARD: 'Credit Card',
+  TR_TAX_ID: 'Vergi Kimlik', HEALTH_RECORD: 'Health Record (PHI)',
+  ICD10_CODE: 'Diagnosis (ICD-10)', INSURANCE_ID: 'Insurance Policy',
+  DEVICE_IMEI: 'Device IMEI', IMEI: 'Device IMEI', MAC_ADDRESS: 'MAC Address',
+  IP_ADDRESS: 'IP Address', STUDENT_ID: 'Student ID', PASSPORT_NUMBER: 'Passport',
+  USERNAME: 'Username', PASSWORD: 'Password', LICENSE_PLATE: 'License Plate'
+};
+function typeLabel(t) {
+  const key = String(t || 'OTHER').toUpperCase();
+  return TYPE_LABELS[key] || key.replace(/_/g, ' ').replace(/\b\w/g, function (c) { return c.toUpperCase(); });
+}
+
+// ---- Use cases + their real sample PDFs (served at /use-cases/samples/) --
+const USE_CASES = {
+  telecom: {
+    icon: '🏭',
+    title: 'Digital Twin',
+    sector: 'Telecommunications / IoT',
+    desc: 'A network digital twin ingests live subscriber, device and location telemetry. Subscriber identity and precise geolocation must be stripped before the feed reaches any cloud analytics model.',
+    samples: [
+      { file: 'telecom_subscriber.pdf', label: 'Subscriber Profile' },
+      { file: 'telecom_billing.pdf', label: 'Billing Statement' }
+    ]
+  },
+  healthcare: {
+    icon: '🏥',
+    title: 'Healthcare',
+    sector: 'Medical records · PHI',
+    desc: 'A clinical assistant summarizes patient records. Protected Health Information (PHI) — identity, diagnosis, medication and insurance — must never leave the hospital\u2019s sovereign boundary in the clear.',
+    samples: [
+      { file: 'healthcare_patient.pdf', label: 'Patient Record' },
+      { file: 'healthcare_lab.pdf', label: 'Lab Results' }
+    ]
+  },
+  education: {
+    icon: '🎓',
+    title: 'Education',
+    sector: 'Student records',
+    desc: 'A student-information assistant answers questions over enrollment records. Student and guardian identifiers, contact details and grades are protected personal data and must be de-identified before egress.',
+    samples: [
+      { file: 'education_student.pdf', label: 'Student Record' },
+      { file: 'education_transcript.pdf', label: 'Transcript' }
+    ]
+  }
+};
+const UC_ORDER = ['telecom', 'healthcare', 'education'];
+
+// ---- Per-use-case state (survives tab switching) -----------------------
+// { blob, filename, contentType, source, sampleId, redactedBlob, redactedType, result }
+const STATE = {};
+UC_ORDER.forEach(function (id) { STATE[id] = {}; });
+let active = 'telecom';
+let busy = false;
+let renderToken = 0;            // guards against stale async renders on tab switch
+const OBJ_URLS = [];            // object URLs to revoke
+
+function trackUrl(u) { OBJ_URLS.push(u); return u; }
+function revokeUrls() { while (OBJ_URLS.length) { try { URL.revokeObjectURL(OBJ_URLS.pop()); } catch (e) {} } }
+
+// ---- Session gate ------------------------------------------------------
+function isGateResponse(r) {
+  // With redirect:'manual' the ALB/Cognito 302 surfaces as an opaque redirect.
+  return !r || r.type === 'opaqueredirect' || r.status === 0 || r.status === 401 || r.status === 403;
+}
+function showGate() { $('gate').classList.add('show'); }
+
+async function errDetail(r) {
+  try {
+    const t = await r.text();
+    try { const j = JSON.parse(t); return j.detail || t; } catch (e) { return t; }
+  } catch (e) { return ''; }
+}
+
+// ---- Notices -----------------------------------------------------------
+function setNotice(kind, msg) {
+  const n = $('notice');
+  clear(n);
+  if (!msg) { n.className = 'notice'; return; }
+  n.className = 'notice show ' + kind;
+  n.textContent = msg;
+}
+
+// ---- Document rendering (PDF.js canvases; native iframe/img fallback) ---
+function placeholder(container, text) {
+  clear(container);
+  container.appendChild(el('div', { class: 'doc-empty', text: text }));
+}
+function loadingInto(container, text) {
+  clear(container);
+  container.appendChild(el('div', { class: 'doc-loading' },
+    el('span', { class: 'spinner', 'aria-hidden': 'true' }),
+    el('span', { text: text || 'Rendering…' })
+  ));
+}
+
+async function renderPdfCanvases(container, blob, token) {
+  const buffer = await blob.arrayBuffer();               // fresh copy each call
+  const pdf = await PDFJS.getDocument({ data: new Uint8Array(buffer) }).promise;
+  if (token !== renderToken) { pdf.destroy && pdf.destroy(); return true; }
+  const width = Math.max(240, (container.clientWidth || 360) - 24);
+  clear(container);
+  for (let n = 1; n <= pdf.numPages; n++) {
+    const page = await pdf.getPage(n);
+    const base = page.getViewport({ scale: 1 });
+    const scale = width / base.width;
+    const viewport = page.getViewport({ scale: scale });
+    const canvas = el('canvas', { class: 'pdf-page' });
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    await page.render({ canvasContext: canvas.getContext('2d'), viewport: viewport }).promise;
+    if (token !== renderToken) { pdf.destroy && pdf.destroy(); return true; }
+    container.appendChild(canvas);
+  }
+  pdf.destroy && pdf.destroy();
+  return true;
+}
+
+// Render a document blob into a panel. Uses PDF.js for PDFs (with an <iframe>
+// fallback), <img> for images. `token` is captured so a late render for a
+// previously-active tab does not paint over the current one.
+async function renderDoc(container, blob, contentType, token) {
+  const ct = (contentType || blob.type || '').toLowerCase();
+  loadingInto(container, 'Rendering…');
+  try {
+    if (ct.indexOf('image/') === 0) {
+      if (token !== renderToken) return;
+      clear(container);
+      container.appendChild(el('img', { class: 'doc-img', src: trackUrl(URL.createObjectURL(blob)), alt: 'document page' }));
+      return;
+    }
+    if (PDFJS) {
+      try { await renderPdfCanvases(container, blob, token); return; }
+      catch (e) { /* fall through to native viewer */ }
+    }
+    if (token !== renderToken) return;
+    clear(container);
+    container.appendChild(el('iframe', { class: 'doc-frame', src: trackUrl(URL.createObjectURL(blob)), title: 'document' }));
+  } catch (e) {
+    if (token !== renderToken) return;
+    placeholder(container, 'Could not render this document in the browser.');
+  }
+}
+
+// ---- Status rendering --------------------------------------------------
+function renderStatusIdle() {
+  const box = $('statusBox');
+  clear(box);
+  box.appendChild(el('div', { class: 'status-empty', text: 'Load a document and press “Process” to run it through the firewall.' }));
+}
+function renderStatusProcessing(msg) {
+  const box = $('statusBox');
+  clear(box);
+  box.appendChild(el('div', { class: 'doc-loading', style: 'padding:4px 0;' },
+    el('span', { class: 'spinner', 'aria-hidden': 'true' }),
+    el('span', { text: msg || 'Processing…' })
+  ));
+}
+function renderStatusError(msg) {
+  const box = $('statusBox');
+  clear(box);
+  box.appendChild(el('div', { class: 'status-empty', text: '⚠ ' + (msg || 'Processing failed.') }));
+}
+function renderStatusResult(result) {
+  const box = $('statusBox');
+  clear(box);
+  const summary = result.pii_summary || {};
+  const types = Object.keys(summary);
+  const total = types.reduce(function (a, t) { return a + (summary[t] || 0); }, 0);
+
+  const bar = el('div', { class: 'status-summary' });
+  bar.appendChild(el('strong', { text: total + ' PII ' + (total === 1 ? 'entity' : 'entities') + ' detected across ' + types.length + ' type(s)' }));
+  if (typeof result.boxes_redacted === 'number') {
+    bar.appendChild(el('span', { class: 'pill pill-block', text: '▧ ' + result.boxes_redacted + ' region(s) redacted' }));
+  }
+  if (typeof result.page_count === 'number') {
+    bar.appendChild(el('span', { class: 'pill pill-info', text: '📄 ' + result.page_count + ' page(s)' }));
+  }
+  bar.appendChild(el('span', { class: 'pill pill-ok', text: '✓ redacted rendition returned' }));
+  box.appendChild(bar);
+
+  if (types.length) {
+    const chips = el('div', { class: 'chips' });
+    types.sort(function (a, b) { return (summary[b] || 0) - (summary[a] || 0); }).forEach(function (t) {
+      chips.appendChild(
+        el('span', { class: 'chip' },
+          el('span', { class: 'chip-type', text: typeLabel(t) }),
+          el('span', { class: 'chip-action', text: 'REDACT' }),
+          el('span', { class: 'chip-count', text: '×' + summary[t] })
+        )
+      );
+    });
+    box.appendChild(chips);
+  } else {
+    box.appendChild(el('div', { class: 'status-empty', text: 'No PII was detected in this document.' }));
+  }
+}
+
+// ---- Sample selector ---------------------------------------------------
+function populateSampleSelect() {
+  const sel = $('sampleSelect');
+  if (!sel) return;
+  clear(sel);
+  sel.appendChild(el('option', { value: '', text: 'Select a sample document…' }));
+  (USE_CASES[active].samples || []).forEach(function (s) {
+    sel.appendChild(el('option', { value: s.file, text: s.label }));
+  });
+  sel.value = STATE[active].sampleId || '';
+}
+
+// ---- Full re-render of the active use case -----------------------------
+function render() {
+  const uc = USE_CASES[active];
+  $('ucTitle').textContent = uc.icon + '  ' + uc.title;
+  $('ucTag').textContent = uc.sector;
+  $('ucDesc').textContent = uc.desc;
+  populateSampleSelect();
+
+  const st = STATE[active];
+  $('sourceTag').textContent = st.source || '';
+  $('processBtn').disabled = busy || !st.blob;
+
+  renderToken++;
+  const token = renderToken;
+  revokeUrls();
+
+  const before = $('beforeView');
+  const after = $('afterView');
+
+  if (st.blob) {
+    renderDoc(before, st.blob, st.contentType, token);
+  } else {
+    placeholder(before, 'No document loaded. Choose a sample above and press “Load”, or “Upload” your own PDF / image.');
+  }
+
+  if (st.redactedBlob) {
+    renderDoc(after, st.redactedBlob, st.redactedType, token);
+  } else {
+    placeholder(after, 'The redacted rendition will appear here after you press “Process”.');
+  }
+
+  if (st.result) renderStatusResult(st.result);
+  else renderStatusIdle();
+}
+
+// ---- Load a selected sample (fetched same-origin) ----------------------
+async function loadSample() {
+  if (busy) return;
+  const sel = $('sampleSelect');
+  const choice = sel ? sel.value : '';
+  if (!choice) { setNotice('warn', 'Choose a sample document from the list first, then press “Load”.'); return; }
+  const sample = (USE_CASES[active].samples || []).find(function (s) { return s.file === choice; });
+  if (!sample) { setNotice('warn', 'That sample is not available.'); return; }
+
+  setBusy(true);
+  const before = $('beforeView');
+  loadingInto(before, 'Loading sample…');
+  try {
+    const r = await fetch('/use-cases/samples/' + encodeURIComponent(sample.file), {
+      credentials: 'same-origin', redirect: 'manual', headers: { 'Accept': 'application/pdf' }
+    });
+    if (isGateResponse(r)) { showGate(); return; }
+    if (!r.ok) throw new Error('Could not load the sample (HTTP ' + r.status + ').');
+    const blob = await r.blob();
+    const st = STATE[active];
+    st.blob = blob;
+    st.filename = sample.file;
+    st.contentType = 'application/pdf';
+    st.source = 'Sample · ' + sample.label;
+    st.sampleId = sample.file;
+    st.redactedBlob = null; st.redactedType = null; st.result = null;
+    setNotice('info', 'Loaded “' + sample.label + '”. Press “Process” to run it through the PII Firewall.');
+    render();
+  } catch (e) {
+    setNotice('err', e.message || 'Failed to load the sample.');
+    placeholder(before, 'Could not load the sample document.');
+  } finally {
+    setBusy(false);
+  }
+}
+
+// ---- Process: POST to /upload, poll, fetch + render the redaction -------
+async function pollJob(jobId) {
+  // Wait while the server reports progress (stage or percent changes); give up only
+  // when nothing has moved for 2 minutes, or after 15 minutes in total.
+  const stallMs = 120000, hardDeadline = Date.now() + 900000;
+  let lastMark = '', lastMove = Date.now();
+  let delay = 900;
+  while (Date.now() < hardDeadline && Date.now() - lastMove < stallMs) {
+    const r = await fetch('/upload/' + encodeURIComponent(jobId), {
+      credentials: 'same-origin', redirect: 'manual', headers: { 'Accept': 'application/json' }
+    });
+    if (isGateResponse(r)) { showGate(); throw new Error('Session expired.'); }
+    if (!r.ok) throw new Error('Status check failed (HTTP ' + r.status + ').');
+    const job = await r.json();
+    if (job.status === 'complete' || job.status === 'failed') return job;
+    const mark = String(job.stage || '') + ':' + String(job.progress == null ? '' : job.progress);
+    if (mark !== lastMark) { lastMark = mark; lastMove = Date.now(); }
+    await sleep(delay);
+    delay = Math.min(Math.round(delay * 1.3), 3000);
+  }
+  throw new Error('Timed out waiting for redaction.');
+}
+
+async function processDoc() {
+  if (busy) return;
+  const st = STATE[active];
+  if (!st.blob) { setNotice('warn', 'Load a sample or upload a document first.'); return; }
+
+  setBusy(true);
+  setNotice('');
+  const after = $('afterView');
+  st.redactedBlob = null; st.redactedType = null; st.result = null;
+  loadingInto(after, 'Processing…');
+  renderStatusProcessing('Uploading to /upload …');
+  try {
+    const fd = new FormData();
+    fd.append('file', st.blob, st.filename || 'document.pdf');
+    const up = await fetch('/upload', {
+      method: 'POST', body: fd, credentials: 'same-origin', redirect: 'manual',
+      headers: { 'Accept': 'application/json' }
+    });
+    if (isGateResponse(up)) { showGate(); return; }
+    if (!up.ok) throw new Error('Upload rejected (HTTP ' + up.status + '): ' + (await errDetail(up)));
+    const accepted = await up.json();
+    const jobId = accepted.job_id;
+    if (!jobId) throw new Error('No job id returned by /upload.');
+
+    renderStatusProcessing('Rasterizing pages, detecting PII and redacting …');
+    const job = await pollJob(jobId);
+    if (job.status === 'failed') throw new Error(job.error || 'Redaction failed on the server.');
+
+    // Fetch the redacted rendition SAME-ORIGIN (the presigned S3 URL is
+    // cross-origin without CORS, so PDF.js could not read its bytes).
+    const rr = await fetch('/upload/' + encodeURIComponent(jobId) + '/redacted', {
+      credentials: 'same-origin', redirect: 'manual'
+    });
+    if (isGateResponse(rr)) { showGate(); return; }
+    if (!rr.ok) throw new Error('Could not fetch the redacted document (HTTP ' + rr.status + ').');
+    const redactedType = rr.headers.get('Content-Type') || 'application/pdf';
+    const redactedBlob = await rr.blob();
+
+    st.redactedBlob = redactedBlob;
+    st.redactedType = redactedType;
+    st.result = job;
+
+    renderToken++;
+    const token = renderToken;
+    await renderDoc(after, redactedBlob, redactedType, token);
+    renderStatusResult(job);
+    setNotice('');
+  } catch (e) {
+    setNotice('err', e.message || 'Processing failed.');
+    renderStatusError(e.message);
+    placeholder(after, 'Redaction did not complete.');
+  } finally {
+    setBusy(false);
+  }
+}
+
+// ---- Upload your own file ----------------------------------------------
+function handleFile(file) {
+  if (!file) return;
+  const ct = (file.type || '').toLowerCase();
+  const isPdf = /\.pdf$/i.test(file.name) || ct === 'application/pdf';
+  const isImg = ct.indexOf('image/') === 0 || /\.(png|jpe?g|tiff?|webp)$/i.test(file.name);
+  if (!isPdf && !isImg) {
+    setNotice('warn', 'Please choose a PDF or image (PNG / JPEG / TIFF / WebP) — the /upload pipeline rasterizes documents.');
+    return;
+  }
+  if (file.size > 25 * 1024 * 1024) {
+    setNotice('warn', 'That file exceeds the 25 MB upload limit.');
+    return;
+  }
+  const st = STATE[active];
+  st.blob = file;
+  st.filename = file.name;
+  st.contentType = ct || (isPdf ? 'application/pdf' : 'application/octet-stream');
+  st.source = 'Uploaded · ' + file.name;
+  st.sampleId = null;
+  st.redactedBlob = null; st.redactedType = null; st.result = null;
+  setNotice('info', 'Loaded “' + file.name + '”. Press “Process” to run it through the PII Firewall.');
+  render();
+}
+
+// ---- Busy state --------------------------------------------------------
+function setBusy(on) {
+  busy = on;
+  const st = STATE[active];
+  ['loadSampleBtn', 'uploadBtn', 'resetBtn', 'sampleSelect'].forEach(function (id) {
+    const n = $(id); if (n) n.disabled = on;
+  });
+  $('processBtn').disabled = on || !st.blob;
+}
+
+// ---- Tab switching -----------------------------------------------------
+function setActive(id) {
+  if (!USE_CASES[id] || busy) return;
+  active = id;
+  const tabs = document.querySelectorAll('.uc-tab');
+  for (let i = 0; i < tabs.length; i++) {
+    const on = tabs[i].getAttribute('data-uc') === id;
+    tabs[i].classList.toggle('active', on);
+    tabs[i].setAttribute('aria-selected', on ? 'true' : 'false');
+  }
+  setNotice('');
+  render();
+}
+
+// ---- Logout (same behavior as the other surfaces) ----------------------
+function logout() { window.location.href = '/logout'; }   // same-origin: expires the session cookie, then the IdP logout
+
+// ---- Wire up + init ----------------------------------------------------
+function init() {
+  if (CFG.user) { $('userChip').textContent = CFG.user; $('userChip').title = CFG.user; }
+
+  const tabsWrap = $('ucTabs');
+  UC_ORDER.forEach(function (id) {
+    const uc = USE_CASES[id];
+    const b = el('button', { class: 'uc-tab', type: 'button', 'data-uc': id, role: 'tab', 'aria-selected': id === active ? 'true' : 'false' });
+    b.appendChild(el('span', { class: 'uc-tab-ico', 'aria-hidden': 'true', text: uc.icon }));
+    b.appendChild(
+      el('span', { class: 'uc-tab-meta' },
+        el('span', { class: 'uc-tab-title', text: uc.title }),
+        el('span', { class: 'uc-tab-sector', text: uc.sector })
+      )
+    );
+    b.addEventListener('click', function () { setActive(id); });
+    tabsWrap.appendChild(b);
+  });
+
+  const fileInput = $('fileInput');
+  $('loadSampleBtn').addEventListener('click', function () { loadSample(); });
+  $('processBtn').addEventListener('click', function () { processDoc(); });
+  $('sampleSelect').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); loadSample(); }
+  });
+  $('uploadBtn').addEventListener('click', function () { fileInput.value = ''; fileInput.click(); });
+  fileInput.addEventListener('change', function () { handleFile(fileInput.files && fileInput.files[0]); });
+  $('resetBtn').addEventListener('click', function () {
+    if (busy) return;
+    STATE[active] = {};
+    setNotice('');
+    render();
+  });
+
+  $('logoutBtn').addEventListener('click', logout);
+  $('reloadBtn').addEventListener('click', function () { window.location.reload(); });
+
+  setActive(active);
+}
+init();
+</script>
+</body>
+</html>

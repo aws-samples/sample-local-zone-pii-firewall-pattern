@@ -1,0 +1,41 @@
+[Unit]
+# PII Firewall - auth middleware for the inference tier (GLiNER / Gemma-VL).
+# Fronts the real inference server (bound to 127.0.0.1:8001) on the SG-exposed
+# port 8000 and requires a verified Cognito token on every request: a user token
+# for the browser app client, or the Backend's machine-to-machine access token
+# carrying the pii-firewall/inference scope. There is no shared-key credential.
+Description=PII Firewall inference auth middleware (Cognito token only)
+After=network-online.target
+Wants=network-online.target
+# Restart storm guard: if the process crash-loops, back off rather than spin.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# All configuration (Cognito pool, M2M client id, ports) lives here. It holds no
+# secret: this host verifies tokens, it never presents a credential.
+EnvironmentFile=/etc/pii-firewall-auth.env
+# The middleware runs from a venv that has pyjwt + cryptography installed.
+ExecStart=/opt/pii-detect/venv/bin/python3 /opt/pii-detect/auth_middleware.py
+Restart=on-failure
+RestartSec=5
+
+# --- Hardening (least privilege for a network-facing proxy) ---
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes
+DynamicUser=no
+
+# NOTE (deliberate divergence from the reference tier_bootstrap.sh unit):
+# there is intentionally NO `FailureAction=poweroff` here. The reference powers
+# the host off if auth cannot start, as a fail-closed measure. In this design
+# the real inference server binds to 127.0.0.1:8001 only, so if this middleware
+# is down, port 8000 simply refuses connections - there is already no
+# unauthenticated path to the model. Powering off an (expensive, slow-to-warm)
+# inference host on a transient middleware error would cause an avoidable
+# outage, so we rely on the localhost bind for the fail-closed guarantee.
+
+[Install]
+WantedBy=multi-user.target

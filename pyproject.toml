@@ -1,0 +1,12 @@
+# Test configuration for the PII Firewall sample. The import roots are set here
+# once: the Backend app (backend/), the operator scripts (scripts/), the checks the
+# deploy runs on the Backend (scripts/backend-checks/) and the test helpers.
+[tool.pytest.ini_options]
+pythonpath = [
+    "backend",
+    "scripts",
+    "scripts/backend-checks",
+    "tests",
+    "tests/unit",
+    "tests/e2e",
+]

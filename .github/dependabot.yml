@@ -1,0 +1,85 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+
+# Weekly Dependabot version updates for the Python dependencies of this sample.
+# https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference
+#
+# One "pip" entry per directory that holds requirements files: Dependabot reads every
+# requirements file in the directory an entry points at and does not descend into
+# subdirectories, so each directory gets its own entry. pyproject.toml carries the test
+# configuration and declares no dependencies, so there is nothing to track in the root.
+#
+# Each entry groups its minor and patch updates into one pull request; a major update
+# gets its own pull request, so a breaking change is reviewed on its own.
+#
+# Dependabot alerts are reported independently of this file. The one ignore entry below
+# limits the pull requests Dependabot opens to versions below paddlepaddle 3.3, for that
+# dependency only; every other dependency, and paddlepaddle inside the 3.2 line, is
+# offered as usual.
+version: 2
+updates:
+  # Backend Orchestrator: requirements.txt, and requirements-ocr-local.txt for the
+  # in-process OCR engines used by the unit tests and local development.
+  - package-ecosystem: "pip"
+    directory: "/backend"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 5
+    groups:
+      backend-minor-and-patch:
+        update-types: ["minor", "patch"]
+    ignore:
+      # PaddleOCR runs with oneDNN enabled (OCR_ENABLE_MKLDNN=1), which paddlepaddle
+      # 3.2.2 supports; the 3.3 line does not run with oneDNN in this setup. The OCR
+      # service pins 3.2.2 in scripts/pii-detect/ocr-requirements.txt and
+      # scripts/pii-detect/ocr-setup.sh converges its venv to that pin, so the two
+      # requirements files and this entry name the same line.
+      - dependency-name: "paddlepaddle"
+        versions: [">=3.3"]
+
+  # OCR service on the PII-Detection host: ocr-requirements.txt.
+  - package-ecosystem: "pip"
+    directory: "/scripts/pii-detect"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 5
+    groups:
+      ocr-service-minor-and-patch:
+        update-types: ["minor", "patch"]
+    ignore:
+      # Same line as the Backend entry above: oneDNN is enabled and paddlepaddle 3.2.2
+      # supports it, and ocr-setup.sh checks the installed version against this pin.
+      - dependency-name: "paddlepaddle"
+        versions: [">=3.3"]
+
+  # Operator tooling, not installed on the hosts: requirements-dev.txt.
+  - package-ecosystem: "pip"
+    directory: "/scripts"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 5
+    groups:
+      dev-tooling-minor-and-patch:
+        update-types: ["minor", "patch"]
+
+  # End-to-end suite, run from the operator machine: requirements-e2e.txt.
+  - package-ecosystem: "pip"
+    directory: "/tests/e2e"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Etc/UTC"
+    open-pull-requests-limit: 5
+    groups:
+      e2e-minor-and-patch:
+        update-types: ["minor", "patch"]

@@ -1,0 +1,94 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+
+# PII Firewall — LiteLLM routing config (optional co-located gateway)
+#
+# LiteLLM is an optional OpenAI-compatible EGRESS gateway for the model calls the
+# orchestrator makes (see docs/litellm-routing-design.md). When used, it runs
+# CO-LOCATED on the Backend host, bound to 127.0.0.1:4000 (localhost only), so it has
+# no network-facing port and needs no auth middleware of its own: the Backend is the
+# sole caller and reaches it over the loopback interface. Secrets are injected via
+# the environment (os.environ/...), never written here. scripts/deploy.py does not
+# start it; it points the Backend straight at the VL host's auth middleware instead.
+#
+#   Orchestrator ──(Authorization: Bearer $LITELLM_MASTER_KEY)──► LiteLLM :4000
+#        ├─ model="chat-default"       → Bedrock Claude (PII-free, tokenized prompt)
+#        ├─ model="pii-detect-vision"  → VL auth middleware :8000 → vLLM :8001
+#        │                                Gemma 4 E2B: one question per picture
+#        │                                (FACE / SIGNATURE / STAMP / PHI)
+#        └─ model="pii-verify"         → VL auth middleware :8000 → vLLM :8001
+#                                         Gemma 4 E2B: the low-confidence span check
+#   The /chat second opinion uses the vision model ("pii-detect-vision").
+#
+# Start it (co-located on the Backend), reading this file and the env below:
+#   litellm --config /opt/pii-firewall/backend/litellm_config.yaml --host 127.0.0.1 --port 4000
+#
+# Required environment (set in the Backend's /etc/pii-firewall.env):
+#   LITELLM_MASTER_KEY   caller key the orchestrator sends.
+#   VL_OPENAI_API_BASE   VL host AUTH MIDDLEWARE base WITH the /v1 suffix (vLLM's
+#                        OpenAI-compatible server), e.g. http://<vl-host-private-ip>:8000/v1
+#   LITELLM_VISION_MODEL=pii-detect-vision and LITELLM_VERIFY_MODEL=pii-verify
+#                        to route the orchestrator's calls through these aliases.
+#   The Backend's M2M client (Cognito or Keycloak), used by litellm_m2m_hook.py to
+#   mint the upstream Bearer token.
+#   BEDROCK_GUARDRAIL_ID / BEDROCK_GUARDRAIL_VERSION  (only if you attach Layer 2 here).
+#
+# The semantic rules engine does not use this gateway: it calls the VL host's
+# /v1/embeddings route directly (GEMMA_API_BASE, see orchestrator/semantic_rules.py).
+
+model_list:
+  # Chat generation (Bedrock via the Backend instance role). The orchestrator's /chat
+  # calls Bedrock directly with the guardrail attached; this alias is for routing /chat
+  # through LiteLLM instead.
+  - model_name: "chat-default"
+    litellm_params:
+      model: bedrock/eu.anthropic.claude-opus-4-8
+      aws_region_name: eu-central-1
+
+  # Picture classification and the optional safety check: Gemma 4 E2B served by vLLM
+  # (CPU backend) behind auth_middleware.py on :8000, under the served model name
+  # gemma-4-e2b-it. Gemma 4 is a thinking model and otherwise returns an empty answer,
+  # so thinking is turned off with the chat template variable the Gemma 4 template
+  # reads (enable_thinking), sent in the request body as vLLM's chat_template_kwargs.
+  - model_name: "pii-detect-vision"
+    litellm_params:
+      model: hosted_vllm/gemma-4-e2b-it
+      # The VL host's AUTH MIDDLEWARE (:8000) with /v1, which proxies to vLLM on
+      # 127.0.0.1:8001. Sourced from env so no host IP is committed here.
+      api_base: os.environ/VL_OPENAI_API_BASE
+      extra_body:
+        chat_template_kwargs:
+          enable_thinking: false
+      # auth_middleware.py accepts exactly one credential, `Authorization: Bearer
+      # <IdP token>`, and a machine-to-machine token expires about every hour. There is
+      # no extra_headers block: a header written from os.environ/ is resolved once at
+      # proxy start and would be refused an hour later. The Authorization header is set
+      # PER REQUEST by the pre-call hook registered under litellm_settings.callbacks
+      # below (backend/litellm_m2m_hook.py).
+
+  # Low-confidence span check on a page crop: the same Gemma 4 E2B server, with
+  # thinking off. One yes/no question per low-confidence span.
+  - model_name: "pii-verify"
+    litellm_params:
+      model: hosted_vllm/gemma-4-e2b-it
+      api_base: os.environ/VL_OPENAI_API_BASE
+      extra_body:
+        chat_template_kwargs:
+          enable_thinking: false
+      # Authorization is injected per request by litellm_m2m_hook.py (see above).
+
+general_settings:
+  # Callers (the orchestrator) authenticate to LiteLLM with this key, sent as
+  # `Authorization: Bearer`. Sourced from the environment.
+  master_key: os.environ/LITELLM_MASTER_KEY
+
+litellm_settings:
+  # drop_params removes only parameters a provider does not accept.
+  drop_params: true
+  request_timeout: 300  # CPU inference is slow
+  # Per-request upstream credential. The hook asks orchestrator/cognito_m2m.py for a
+  # client_credentials access token (scope pii-firewall/inference) and sets
+  # `Authorization: Bearer <token>` on every call to the VL host's auth middleware.
+  # cognito_m2m caches the token until about 2 minutes before it expires. backend/ must
+  # be on the proxy's PYTHONPATH for this import to resolve.
+  callbacks: litellm_m2m_hook.proxy_handler_instance

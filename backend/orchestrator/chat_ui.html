@@ -1,0 +1,2045 @@
+<!--
+ Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+ SPDX-License-Identifier: MIT-0
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="referrer" content="strict-origin-when-cross-origin" />
+<title>PII Firewall — Secure Chat</title>
+
+<!-- ======================================================================
+     ALB-SERVED CHAT UI  (Istanbul Bridge Pattern — "Option B")
+
+     This page is served by the Backend orchestrator (GET /) and reached ONLY
+     through the public ALB. The ALB's authenticate-cognito action has already
+     established a valid Cognito session (an httpOnly AWSELBAuthSessionCookie)
+     before this HTML is delivered, so — unlike a standalone static SPA — this
+     page performs NO client-side OAuth/PKCE and stores NO tokens.
+
+     Every API call is SAME-ORIGIN (fetch('/chat')): the browser automatically
+     carries the ALB session cookie, the ALB validates it and injects the signed
+     x-amzn-oidc-data header, and the backend verifies that header. There is no
+     cross-origin request, so there is no CORS preflight and no redirect that a
+     browser fetch() cannot follow.
+
+     Runtime config (logout URL, signed-in user) is injected server-side into the
+     #pf-config element below; the client never sees a bearer token.
+     ====================================================================== -->
+<script id="pf-config" type="application/json">__PIIFW_CONFIG_JSON__</script>
+
+<style>
+  :root {
+    --bg: #0e0f13;
+    --surface: #171922;
+    --surface-2: #1e212d;
+    --surface-3: #262a38;
+    --border: #2b2f3d;
+    --text: #e7e9ee;
+    --muted: #9aa3b2;
+    --faint: #6b7280;
+    --accent: #6d7cff;
+    --accent-strong: #5865f2;
+    --danger-bg: rgba(244, 63, 94, 0.12);
+    --danger-border: rgba(244, 63, 94, 0.45);
+    --danger-text: #fda4af;
+    --warn-bg: rgba(245, 158, 11, 0.12);
+    --warn-border: rgba(245, 158, 11, 0.40);
+    --warn-text: #fcd34d;
+    --radius: 14px;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 15px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    overflow: hidden;
+  }
+
+  /* ---------- Header ---------- */
+  header {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 18px;
+    border-bottom: 1px solid var(--border);
+    background: linear-gradient(180deg, var(--surface) 0%, rgba(23,25,34,0.85) 100%);
+    backdrop-filter: blur(6px);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .brand .logo {
+    width: 30px; height: 30px; border-radius: 8px;
+    display: grid; place-items: center;
+    background: linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%);
+    font-size: 17px; flex: 0 0 auto;
+  }
+  .brand .titles { min-width: 0; }
+  .brand h1 { font-size: 15px; margin: 0; font-weight: 600; letter-spacing: 0.2px; }
+  .brand .sub { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .spacer { flex: 1 1 auto; }
+  .user-chip {
+    font-size: 12.5px; color: var(--muted);
+    max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .btn {
+    appearance: none; border: 1px solid var(--border); background: var(--surface-2);
+    color: var(--text); border-radius: 9px; padding: 7px 12px; font-size: 13px;
+    cursor: pointer; font-family: inherit; transition: background .15s, border-color .15s, opacity .15s;
+  }
+  .btn:hover { background: var(--surface-3); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .btn-ghost { background: transparent; }
+
+  /* ---------- Unified top navigation (Chat · Admin · Architecture) ----------
+     Same markup + styling is shared verbatim by chat_ui.html, admin_ui.html and
+     architecture_ui.html so the three surfaces feel like one product. The active
+     tab (the current page) is highlighted; every tab is a same-origin link. */
+  .top-nav { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
+  .top-nav a {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 7px 13px; border-radius: 9px; line-height: 1;
+    font-size: 13.5px; font-weight: 500; text-decoration: none;
+    color: var(--muted); border: 1px solid transparent; white-space: nowrap;
+    transition: background .15s, color .15s, border-color .15s;
+  }
+  .top-nav a:hover { background: var(--surface-2); color: var(--text); }
+  .top-nav a.active {
+    background: rgba(109, 124, 255, 0.14);
+    color: var(--text);
+    border-color: rgba(109, 124, 255, 0.45);
+  }
+  .top-nav a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .top-nav .nav-ico { font-size: 15px; line-height: 1; }
+  @media (max-width: 680px) {
+    .brand .sub { display: none; }
+    .user-chip { display: none; }
+    .top-nav a { padding: 7px 10px; }
+    .top-nav .nav-label { display: none; }
+  }
+
+  /* ---------- Layout: sidebar + chat column ---------- */
+  .app-body { flex: 1 1 auto; display: flex; min-height: 0; overflow: hidden; }
+  .chat-col { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+
+  #sidebar {
+    flex: 0 0 auto; width: 280px; display: flex; flex-direction: column;
+    border-right: 1px solid var(--border); background: var(--surface); min-height: 0;
+  }
+  .sidebar-head { flex: 0 0 auto; padding: 12px; border-bottom: 1px solid var(--border); }
+  .new-session-btn {
+    width: 100%; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    padding: 10px 12px; border-radius: 10px; border: 1px solid var(--accent);
+    background: linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%);
+    color: #fff; font-size: 13.5px; font-weight: 600; cursor: pointer; font-family: inherit;
+    transition: opacity .15s, transform .05s;
+  }
+  .new-session-btn:hover:not(:disabled) { opacity: .92; }
+  .new-session-btn:active:not(:disabled) { transform: scale(.98); }
+  .new-session-btn:disabled { opacity: .5; cursor: not-allowed; }
+
+  .session-list { flex: 1 1 auto; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+  .session-list::-webkit-scrollbar { width: 10px; }
+  .session-list::-webkit-scrollbar-thumb { background: var(--surface-3); border-radius: 8px; border: 3px solid var(--surface); }
+  .session-item {
+    position: relative; display: flex; flex-direction: column; gap: 3px;
+    padding: 9px 34px 9px 11px; border-radius: 10px; cursor: pointer;
+    border: 1px solid transparent; color: var(--text); outline: none;
+  }
+  .session-item:hover { background: var(--surface-2); }
+  .session-item.active { background: var(--surface-2); border-color: rgba(109,124,255,0.45); }
+  .session-item:focus-visible { border-color: var(--accent); }
+  .session-title { font-size: 13.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .session-meta { font-size: 11px; color: var(--muted); display: flex; gap: 10px; }
+  .session-empty { color: var(--faint); font-size: 12.5px; text-align: center; padding: 18px 8px; }
+  .session-del {
+    position: absolute; top: 50%; right: 6px; transform: translateY(-50%);
+    width: 24px; height: 24px; border-radius: 6px; border: none; cursor: pointer;
+    background: transparent; color: var(--faint); place-items: center; font-size: 13px; display: none;
+  }
+  .session-item:hover .session-del, .session-item.active .session-del, .session-del:focus-visible { display: grid; }
+  .session-del:hover { background: var(--danger-bg); color: var(--danger-text); }
+
+  /* Sidebar footer: privacy toggle ("delete history on close"). */
+  .sidebar-foot { flex: 0 0 auto; padding: 10px 12px; border-top: 1px solid var(--border); }
+  .toggle { display: flex; align-items: center; gap: 10px; cursor: pointer; user-select: none; }
+  .toggle input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .toggle-track {
+    flex: 0 0 auto; position: relative; width: 34px; height: 20px; border-radius: 999px;
+    background: var(--surface-3); border: 1px solid var(--border); transition: background .15s, border-color .15s;
+  }
+  .toggle-thumb {
+    position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
+    background: var(--muted); transition: transform .15s, background .15s;
+  }
+  .toggle input:checked + .toggle-track { background: rgba(109,124,255,0.35); border-color: var(--accent); }
+  .toggle input:checked + .toggle-track .toggle-thumb { transform: translateX(14px); background: #fff; }
+  .toggle input:focus-visible + .toggle-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .toggle-label { font-size: 12.5px; color: var(--muted); }
+  .toggle-hint { margin-top: 6px; font-size: 10.5px; color: var(--faint); line-height: 1.4; }
+
+  /* Sidebar toggle: hidden on desktop, a drawer on narrow screens. */
+  .sidebar-toggle { display: none; font-size: 17px; line-height: 1; padding: 7px 11px; }
+  .sidebar-scrim { display: none; }
+  @media (max-width: 760px) {
+    .sidebar-toggle { display: inline-flex; }
+    #sidebar {
+      position: fixed; top: 0; left: 0; bottom: 0; z-index: 25; width: 82%; max-width: 320px;
+      transform: translateX(-100%); transition: transform .2s ease;
+    }
+    #sidebar.open { transform: translateX(0); box-shadow: 0 12px 48px rgba(0,0,0,0.55); }
+    .sidebar-scrim.show { display: block; position: fixed; inset: 0; z-index: 24; background: rgba(0,0,0,0.5); }
+  }
+
+  /* ---------- Messages ---------- */
+  #messages {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 22px 16px 8px;
+    scroll-behavior: smooth;
+  }
+  .thread { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+
+  .msg { display: flex; }
+  .msg.user { justify-content: flex-end; }
+  .msg.assistant { justify-content: flex-start; }
+  .msg.system { justify-content: center; }
+
+  .bubble {
+    max-width: 76%;
+    padding: 11px 14px;
+    border-radius: var(--radius);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .msg.user .bubble {
+    background: linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%);
+    color: #fff;
+    border-bottom-right-radius: 5px;
+  }
+  /* A user turn the firewall BLOCKED. Rendered from the server's processed_input
+     (never the raw composer text), shown struck-through with a "Blocked" badge so
+     it is clear the message was rejected and never reached the model. */
+  .msg.user .bubble.blocked {
+    background: var(--danger-bg);
+    border: 1px solid var(--danger-border);
+    color: var(--danger-text);
+  }
+  .msg.user .bubble.blocked .blocked-text { text-decoration: line-through; opacity: .85; }
+  .blocked-badge {
+    display: inline-block; margin-right: 8px; padding: 2px 7px; border-radius: 999px;
+    font-size: 10.5px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase;
+    background: var(--danger-border); color: #fff; text-decoration: none; vertical-align: baseline;
+  }
+  .msg.assistant .bubble {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-bottom-left-radius: 5px;
+  }
+  .msg.system .bubble {
+    background: transparent;
+    color: var(--muted);
+    font-size: 13px;
+    text-align: center;
+    max-width: 90%;
+  }
+
+  /* Upload progress bar inside the "Processing document" bubble */
+  .upload-progress { margin: 8px auto 0; width: min(320px, 100%); }
+  .upload-progress[hidden] { display: none; }
+  .upload-progress-track {
+    height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden;
+  }
+  .upload-progress-fill {
+    height: 100%; width: 0; background: var(--accent); transition: width .3s ease;
+  }
+  .upload-progress-label { display: block; margin-top: 4px; font-size: 12px; }
+
+  /* Typing indicator */
+  .bubble.typing { display: inline-flex; gap: 5px; align-items: center; padding: 14px 16px; }
+  .bubble.typing span {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--muted);
+    animation: blink 1.3s infinite ease-in-out both;
+  }
+  .bubble.typing span:nth-child(2) { animation-delay: .18s; }
+  .bubble.typing span:nth-child(3) { animation-delay: .36s; }
+  @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+
+  /* Alerts (PII warnings / notices) */
+  .alert {
+    width: 100%;
+    max-width: 90%;
+    border-radius: 12px;
+    padding: 12px 14px;
+    font-size: 13.5px;
+  }
+  .alert-block { background: var(--danger-bg); border: 1px solid var(--danger-border); color: var(--danger-text); }
+  .alert-notice { background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn-text); }
+  .reply-picture { display: block; max-width: min(320px, 100%); max-height: 320px; margin: 8px 0; border-radius: 8px; border: 1px solid rgba(255,255,255,0.15); }
+  .alert-info { background: rgba(109, 124, 255, 0.12); border: 1px solid rgba(109, 124, 255, 0.45); color: #b6c0ff; }
+  .alert-title { font-weight: 600; margin-bottom: 4px; }
+  .alert-body { color: var(--text); opacity: .9; }
+  .alert-actions { margin: 4px 0 6px 18px; padding: 0; color: var(--text); }
+  .alert-actions li { margin: 1px 0; }
+  .alert-reason { font-weight: 600; margin-bottom: 4px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+  .chip {
+    display: inline-block; font-size: 11.5px; font-weight: 600; letter-spacing: .3px;
+    padding: 3px 8px; border-radius: 999px;
+    background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.12); color: var(--text);
+  }
+
+  /* ---------- Composer ---------- */
+  .composer-wrap { flex: 0 0 auto; border-top: 1px solid var(--border); background: var(--surface); padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
+  .composer { max-width: 820px; margin: 0 auto; display: flex; gap: 10px; align-items: flex-end; }
+  .composer textarea {
+    flex: 1 1 auto; resize: none; height: 46px; max-height: 160px;
+    background: var(--surface-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 12px;
+    padding: 12px 14px; font-family: inherit; font-size: 15px; line-height: 1.45;
+    outline: none; transition: border-color .15s;
+  }
+  .composer textarea:focus { border-color: var(--accent); }
+  .composer textarea::placeholder { color: var(--faint); }
+  .send-btn {
+    flex: 0 0 auto; width: 46px; height: 46px; border-radius: 12px; border: none; cursor: pointer;
+    background: linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%);
+    color: #fff; display: grid; place-items: center; transition: opacity .15s, transform .05s;
+  }
+  .send-btn:hover:not(:disabled) { opacity: .92; }
+  .send-btn:active:not(:disabled) { transform: scale(.96); }
+  .send-btn:disabled { opacity: .45; cursor: not-allowed; }
+  .send-btn svg { width: 20px; height: 20px; }
+
+  /* ---------- Model selector ---------- */
+  /* Compact "model chip" that sits in the composer, just before the send button.
+     Shows the active model; click opens a menu (upward, since the composer is
+     pinned to the bottom) listing every allowlisted model injected by the server. */
+  .model-selector { position: relative; flex: 0 0 auto; }
+  .model-btn {
+    display: inline-flex; align-items: center; gap: 6px; height: 46px; max-width: 180px;
+    padding: 0 10px; border-radius: 12px; cursor: pointer;
+    border: 1px solid var(--border); background: var(--surface-3); color: var(--muted);
+    font-family: inherit; font-size: 12.5px; font-weight: 600;
+    transition: border-color .15s, color .15s, background .15s, transform .05s;
+  }
+  .model-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--text); }
+  .model-btn:active:not(:disabled) { transform: scale(.97); }
+  .model-btn:disabled { opacity: .45; cursor: not-allowed; }
+  .model-btn-ico { flex: 0 0 auto; font-size: 14px; line-height: 1; }
+  .model-btn-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .model-btn-caret { flex: 0 0 auto; font-size: 10px; opacity: .7; transition: transform .15s; }
+  .model-btn[aria-expanded="true"] .model-btn-caret { transform: rotate(180deg); }
+  .model-menu {
+    position: absolute; bottom: calc(100% + 8px); right: 0; z-index: 15;
+    min-width: 250px; max-height: 380px; overflow-y: auto;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 6px; box-shadow: 0 14px 38px rgba(0,0,0,.5);
+  }
+  .model-menu[hidden] { display: none; }
+  .model-menu-head {
+    padding: 6px 10px 8px; margin-bottom: 4px; font-size: 11px; font-weight: 700;
+    letter-spacing: .4px; text-transform: uppercase; color: var(--faint);
+    border-bottom: 1px solid var(--border);
+  }
+  /* Provider group label (e.g. "ANTHROPIC"), rendered above that provider's models. */
+  .model-group {
+    padding: 9px 10px 3px; font-size: 10.5px; font-weight: 700; letter-spacing: .5px;
+    text-transform: uppercase; color: var(--faint);
+  }
+  .model-option {
+    display: flex; align-items: center; gap: 8px; width: 100%;
+    padding: 9px 10px; border-radius: 8px; cursor: pointer;
+    border: none; background: transparent; color: var(--text);
+    font-family: inherit; font-size: 13.5px; text-align: left;
+    transition: background .12s, color .12s;
+  }
+  .model-option:hover { background: var(--surface-2); }
+  .model-option:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .model-option[aria-selected="true"] { color: var(--accent); background: var(--surface-2); }
+  .model-option-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .model-option .check { flex: 0 0 auto; font-size: 13px; opacity: 0; }
+  .model-option[aria-selected="true"] .check { opacity: 1; }
+  @media (max-width: 560px) { .model-btn-label { display: none; } .model-btn { max-width: none; } }
+
+  .composer-hint { max-width: 820px; margin: 6px auto 0; font-size: 11px; color: var(--faint); text-align: center; }
+
+  /* ---------- Attachment (document upload) ---------- */
+  .visually-hidden {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }
+  /* Distinct, high-contrast button so it never blends into the textarea beside it.
+     Always rendered (no JS gates its visibility); only dimmed while a send/upload
+     is in flight. Accent outline pairs it with the filled send button. */
+  .attach-btn {
+    flex: 0 0 auto; width: 46px; height: 46px; border-radius: 12px; cursor: pointer;
+    border: 1px solid var(--accent); background: var(--surface-3); color: var(--accent);
+    display: grid; place-items: center;
+    transition: background .15s, color .15s, border-color .15s, transform .05s;
+  }
+  .attach-btn:hover:not(:disabled) { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .attach-btn:active:not(:disabled) { transform: scale(.96); }
+  .attach-btn:disabled { opacity: .45; cursor: not-allowed; }
+  .attach-btn.has-file { border-color: var(--accent); background: var(--accent); color: #fff; }
+  .attach-btn svg { width: 22px; height: 22px; }
+
+  .attachment-bar { max-width: 820px; margin: 0 auto 8px; display: flex; }
+  .attachment {
+    display: inline-flex; align-items: center; gap: 8px; max-width: 100%;
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px;
+    padding: 6px 8px 6px 12px; font-size: 13px; color: var(--text);
+  }
+  .attachment-icon { opacity: .8; flex: 0 0 auto; }
+  .attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60vw; }
+  .attachment-remove {
+    appearance: none; border: none; cursor: pointer; flex: 0 0 auto;
+    width: 20px; height: 20px; border-radius: 50%; line-height: 1; font-size: 15px;
+    background: var(--surface-3); color: var(--muted); display: grid; place-items: center;
+  }
+  .attachment-remove:hover { background: var(--border); color: var(--text); }
+
+  /* Upload result extras (rendered inside an .alert-notice) */
+  .doc-meta { margin-top: 6px; font-size: 12px; color: var(--muted); }
+  .doc-link {
+    display: inline-block; margin-top: 9px; font-size: 13px; font-weight: 600;
+    color: var(--accent); text-decoration: none;
+  }
+  .doc-link:hover { text-decoration: underline; }
+  .token-preview {
+    margin-top: 9px; max-height: 150px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+    background: rgba(255,255,255,0.04); border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 10px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px; color: var(--muted);
+  }
+
+  /* ---------- Gate overlay (session expired) ---------- */
+  #gate {
+    position: fixed; inset: 0; z-index: 20;
+    display: none; place-items: center;
+    background: radial-gradient(1200px 600px at 50% -10%, #1a1e2b 0%, var(--bg) 60%);
+    padding: 24px;
+  }
+  #gate.show { display: grid; }
+  .gate-card {
+    width: 100%; max-width: 420px; text-align: center;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 18px;
+    padding: 34px 28px;
+  }
+  .gate-card .logo-lg {
+    width: 56px; height: 56px; border-radius: 14px; margin: 0 auto 16px;
+    display: grid; place-items: center; font-size: 28px;
+    background: linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%);
+  }
+  .gate-card h2 { margin: 0 0 6px; font-size: 20px; }
+  .gate-card p { margin: 0 0 20px; color: var(--muted); font-size: 14px; }
+  .gate-card .btn-primary {
+    background: linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%);
+    border: none; color: #fff; padding: 12px 20px; font-size: 15px; border-radius: 11px; width: 100%;
+  }
+
+  /* Scrollbar */
+  #messages::-webkit-scrollbar { width: 10px; }
+  #messages::-webkit-scrollbar-thumb { background: var(--surface-3); border-radius: 8px; border: 3px solid var(--bg); }
+</style>
+</head>
+<body>
+
+  <!-- App shell (the ALB has already authenticated the user before this loads) -->
+  <header>
+    <button class="btn btn-ghost sidebar-toggle" id="sidebarToggle" type="button" title="Toggle conversations" aria-label="Toggle conversations">☰</button>
+    <div class="brand">
+      <div class="logo" aria-hidden="true">🛡️</div>
+      <div class="titles">
+        <h1>PII Firewall</h1>
+        <div class="sub">Istanbul Bridge · sovereign secure chat</div>
+      </div>
+    </div>
+    <nav class="top-nav" aria-label="Primary">
+      <a href="/" class="active" aria-current="page" title="Chat"><span class="nav-ico" aria-hidden="true">💬</span><span class="nav-label">Chat</span></a>
+      <a href="/admin" id="adminNavLink" title="Admin"><span class="nav-ico" aria-hidden="true">🛠️</span><span class="nav-label">Admin</span></a>
+      <a href="/architecture" title="Architecture"><span class="nav-ico" aria-hidden="true">🗺️</span><span class="nav-label">Architecture</span></a>
+      <a href="/use-cases" title="Use Cases"><span class="nav-ico" aria-hidden="true">🧩</span><span class="nav-label">Use Cases</span></a>
+    </nav>
+    <div class="spacer"></div>
+    <span class="user-chip" id="userChip"></span>
+    <button class="btn btn-ghost" id="logoutBtn" title="Sign out">Log out</button>
+  </header>
+
+  <div class="app-body">
+    <aside id="sidebar" aria-label="Conversations">
+      <div class="sidebar-head">
+        <button class="new-session-btn" id="newSessionBtn" type="button">
+          <span aria-hidden="true">＋</span> New Session
+        </button>
+      </div>
+      <div class="session-list" id="sessionList" role="list" aria-label="Your conversations"></div>
+      <div class="sidebar-foot">
+        <label class="toggle" for="deleteOnCloseToggle">
+          <input type="checkbox" id="deleteOnCloseToggle" checked />
+          <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+          <span class="toggle-label">🗑️ Delete history on close</span>
+        </label>
+        <div class="toggle-hint" id="deleteOnCloseHint">This conversation is deleted when you close or leave the tab.</div>
+      </div>
+    </aside>
+    <div class="sidebar-scrim" id="sidebarScrim"></div>
+    <div class="chat-col">
+  <main id="messages" role="log" aria-live="polite" aria-label="Conversation">
+    <div class="thread" id="thread"></div>
+  </main>
+
+  <div class="composer-wrap">
+    <div class="attachment-bar" id="attachmentBar" hidden>
+      <span class="attachment">
+        <span class="attachment-icon" aria-hidden="true">📎</span>
+        <span class="attachment-name" id="attachmentName"></span>
+        <button type="button" class="attachment-remove" id="attachmentRemove" title="Remove attachment" aria-label="Remove attachment">×</button>
+      </span>
+    </div>
+    <form class="composer" id="composer" autocomplete="off">
+      <input type="file" id="fileInput" class="visually-hidden" tabindex="-1"
+             accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.webp,application/pdf,image/png,image/jpeg,image/tiff,image/webp" />
+      <button type="button" class="attach-btn" id="attachBtn" title="Attach a document" aria-label="Attach a document">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+        </svg>
+      </button>
+      <textarea id="input" rows="1" placeholder="Send a message…  (Shift+Enter for a new line)" aria-label="Message input"></textarea>
+      <div class="model-selector" id="modelSelector">
+        <button type="button" class="model-btn" id="modelBtn" aria-haspopup="listbox" aria-expanded="false" title="Select AI model">
+          <span class="model-btn-ico" aria-hidden="true">🧠</span>
+          <span class="model-btn-label" id="modelBtnLabel">Model</span>
+          <span class="model-btn-caret" aria-hidden="true">▾</span>
+        </button>
+        <div class="model-menu" id="modelMenu" role="listbox" aria-label="AI model" hidden>
+          <div class="model-menu-head">Model for next message</div>
+        </div>
+      </div>
+      <button type="submit" class="send-btn" id="sendBtn" title="Send" aria-label="Send">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M4 12L20 4L13 20L11 13L4 12Z" fill="currentColor"/>
+        </svg>
+      </button>
+    </form>
+    <div class="composer-hint">Messages and documents are scanned for personal data locally before anything leaves the sovereign boundary.</div>
+  </div>
+    </div><!-- .chat-col -->
+  </div><!-- .app-body -->
+
+  <!-- Session-expired overlay -->
+  <div id="gate" role="dialog" aria-modal="true">
+    <div class="gate-card">
+      <div class="logo-lg" aria-hidden="true">🛡️</div>
+      <h2>Session expired</h2>
+      <p>Your secure session has ended. Reload the page to sign in again.</p>
+      <button class="btn btn-primary" id="reloadBtn">Reload &amp; sign in</button>
+    </div>
+  </div>
+
+  <noscript>
+    <p style="padding:24px;text-align:center;">This application requires JavaScript to run.</p>
+  </noscript>
+
+<script>
+"use strict";
+/* =======================================================================
+   PII Firewall — ALB-served chat UI (same-origin, ALB Cognito session).
+
+   Auth model: the public ALB runs authenticate-cognito and only forwards this
+   page once a valid session cookie exists, so the user is ALREADY signed in by
+   the time this script runs. All requests are same-origin, so the browser sends
+   the ALB session cookie automatically; the ALB then injects the signed
+   x-amzn-oidc-data header that the backend verifies. No bearer token is ever
+   held client-side.
+   =======================================================================*/
+
+// ---- Server-injected runtime config -----------------------------------
+const CFG = (function () {
+  try { return JSON.parse(document.getElementById('pf-config').textContent || '{}'); }
+  catch (e) { return {}; }
+})();
+const API_BASE = CFG.apiBase || '';                 // '' => same-origin (through the ALB)
+const LOGOUT_URL = CFG.logoutUrl || '';
+// The currently-selected conversation (a server-assigned UUID). Sessions live in
+// PostgreSQL, NOT localStorage; the URL hash (#session=<id>) remembers the
+// selection across reloads so the same conversation is restored from the server.
+let currentSessionId = null;
+let sessionsCache = [];
+
+// ---- DOM ---------------------------------------------------------------
+const threadEl   = document.getElementById('thread');
+const messagesEl = document.getElementById('messages');
+const inputEl    = document.getElementById('input');
+const composerEl = document.getElementById('composer');
+const sendBtn    = document.getElementById('sendBtn');
+const userChip   = document.getElementById('userChip');
+const gateEl     = document.getElementById('gate');
+const attachBtn        = document.getElementById('attachBtn');
+const fileInput        = document.getElementById('fileInput');
+const attachmentBar    = document.getElementById('attachmentBar');
+const attachmentName   = document.getElementById('attachmentName');
+const attachmentRemove = document.getElementById('attachmentRemove');
+const sessionListEl = document.getElementById('sessionList');
+const newSessionBtn = document.getElementById('newSessionBtn');
+const sidebarEl     = document.getElementById('sidebar');
+const sidebarToggle = document.getElementById('sidebarToggle');
+const sidebarScrim  = document.getElementById('sidebarScrim');
+const deleteOnCloseEl   = document.getElementById('deleteOnCloseToggle');
+const deleteOnCloseHint = document.getElementById('deleteOnCloseHint');
+
+// ---- Model selector ----------------------------------------------------
+// The allowlisted models are injected by the backend (CFG.models), so this
+// dropdown is a single source of truth with the server-side ALLOWED_MODELS. If an
+// older backend omits them, fall back to a minimal built-in entry so the selector
+// still renders and /chat keeps using the server default (empty override).
+const modelSelector = document.getElementById('modelSelector');
+const modelBtn      = document.getElementById('modelBtn');
+const modelBtnLabel = document.getElementById('modelBtnLabel');
+const modelMenu     = document.getElementById('modelMenu');
+
+const MODELS = (Array.isArray(CFG.models) && CFG.models.length)
+  ? CFG.models.filter(function (m) { return m && m.id; })
+  : [{ id: 'eu.anthropic.claude-opus-4-8', label: 'Claude Opus 4.8', provider: 'Anthropic' }];
+const DEFAULT_MODEL = CFG.defaultModel || (MODELS[0] && MODELS[0].id) || '';
+
+// The chosen model is a NON-SENSITIVE UI preference (like the delete-on-close
+// toggle), so it is remembered in localStorage -- validated against the allowlist
+// on load so a stale/removed id can never be sent.
+const MODEL_PREF_KEY = 'pii_fw_model';
+function isKnownModel(id) { return MODELS.some(function (m) { return m.id === id; }); }
+function modelLabel(id) {
+  const m = MODELS.find(function (x) { return x.id === id; });
+  return m ? m.label : id;
+}
+let selectedModel = (function () {
+  let stored = '';
+  try { stored = localStorage.getItem(MODEL_PREF_KEY) || ''; } catch (e) {}
+  return isKnownModel(stored) ? stored : DEFAULT_MODEL;
+})();
+
+function renderModelMenu() {
+  // Rebuild the group headers + option rows (the static "head" title stays).
+  modelMenu.querySelectorAll('.model-option, .model-group').forEach(function (n) { n.remove(); });
+
+  // Group models by provider, preserving allowlist order WITHIN a group and the
+  // server-provided provider order ACROSS groups (any unlisted provider is
+  // appended last, so nothing silently disappears).
+  const groups = new Map();
+  MODELS.forEach(function (m) {
+    const p = m.provider || 'Other';
+    if (!groups.has(p)) groups.set(p, []);
+    groups.get(p).push(m);
+  });
+  const order = Array.isArray(CFG.modelProviderOrder) ? CFG.modelProviderOrder : [];
+  const providers = [];
+  order.forEach(function (p) { if (groups.has(p)) providers.push(p); });
+  groups.forEach(function (_v, p) { if (providers.indexOf(p) === -1) providers.push(p); });
+
+  providers.forEach(function (provider) {
+    const hdr = document.createElement('div');
+    hdr.className = 'model-group';
+    hdr.setAttribute('role', 'presentation');
+    hdr.textContent = provider;                 // textContent => no HTML injection
+    modelMenu.appendChild(hdr);
+    groups.get(provider).forEach(function (m) {
+      const opt = document.createElement('button');
+      opt.type = 'button';
+      opt.className = 'model-option';
+      opt.setAttribute('role', 'option');
+      opt.dataset.modelId = m.id;
+      opt.setAttribute('aria-selected', String(m.id === selectedModel));
+      const name = document.createElement('span');
+      name.className = 'model-option-name';
+      name.textContent = m.label;               // textContent => no HTML injection
+      const check = document.createElement('span');
+      check.className = 'check';
+      check.setAttribute('aria-hidden', 'true');
+      check.textContent = '✓';
+      opt.appendChild(name);
+      opt.appendChild(check);
+      opt.addEventListener('click', function () { selectModel(m.id); });
+      modelMenu.appendChild(opt);
+    });
+  });
+}
+function selectModel(id) {
+  if (!isKnownModel(id)) return;
+  selectedModel = id;
+  try { localStorage.setItem(MODEL_PREF_KEY, id); } catch (e) {}
+  modelBtnLabel.textContent = modelLabel(id);
+  renderModelMenu();
+  closeModelMenu();
+  modelBtn.focus();
+}
+function openModelMenu()  { renderModelMenu(); modelMenu.hidden = false; modelBtn.setAttribute('aria-expanded', 'true'); }
+function closeModelMenu() { modelMenu.hidden = true; modelBtn.setAttribute('aria-expanded', 'false'); }
+function toggleModelMenu(){ if (modelMenu.hidden) openModelMenu(); else closeModelMenu(); }
+
+modelBtn.addEventListener('click', function (e) { e.stopPropagation(); toggleModelMenu(); });
+// Dismiss on outside click or Escape.
+document.addEventListener('click', function (e) { if (!modelSelector.contains(e.target)) closeModelMenu(); });
+document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !modelMenu.hidden) { closeModelMenu(); modelBtn.focus(); } });
+// Initialize the button label from the restored/default selection.
+modelBtnLabel.textContent = modelLabel(selectedModel);
+
+let sending = false;
+let pendingFile = null;
+
+// Privacy / data minimization: when ON (the default), the current conversation is
+// deleted when the tab is closed or left (a sendBeacon to POST /sessions/{id}/delete).
+// This is a NON-SENSITIVE UI PREFERENCE (a single boolean) -- never conversation
+// data -- so it is kept in localStorage; the sessions themselves live only in
+// PostgreSQL. The flags below let a real close/leave delete while an IN-APP
+// navigation (Chat/Admin/Architecture) or a bfcache stash does not.
+const DELETE_ON_CLOSE_KEY = 'pii_fw_delete_on_close';
+let deleteOnClose = true;
+let suppressUnloadDelete = false;
+let unloadBeaconSent = false;
+
+// Client-side upload guards. Mirror the backend (_ALLOWED_UPLOAD_TYPES + MAX_UPLOAD_MB)
+// so obvious mistakes are caught before the multipart POST; the server re-validates.
+const MAX_UPLOAD_MB = 25;
+const ALLOWED_UPLOAD_EXT = ['pdf', 'png', 'jpg', 'jpeg', 'tif', 'tiff', 'webp'];
+const UPLOAD_POLL_INTERVAL_MS = 1500;
+const UPLOAD_POLL_MAX_ATTEMPTS = 160;   // ~4 min budget (CPU vision models; pictures take 1.6-6 s per page)
+
+/* -----------------------------------------------------------------------
+   Rendering helpers
+   ---------------------------------------------------------------------*/
+function scrollToBottom() { messagesEl.scrollTop = messagesEl.scrollHeight; }
+
+function appendMessage(role, text) {
+  const row = document.createElement('div');
+  row.className = 'msg ' + role;
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  bubble.textContent = text;                 // textContent => no HTML injection
+  row.appendChild(bubble);
+  threadEl.appendChild(row);
+  scrollToBottom();
+  return row;
+}
+
+// An assistant answer that shows redacted pictures: each ``[[image:K]]`` marker in the
+// text is replaced by the picture images[K] (a same-origin crop of the redacted page).
+// Text stays text; only URLs of the form /sessions/<session>/pictures/<code> are used
+// (the Backend resolves the code through the session's token map).
+const PICTURE_URL_RE = /^\/sessions\/([0-9A-Za-z-]{1,80})\/pictures\/([0-9a-f]{8,64})$/;
+// Fetch one redacted picture (same origin, the session cookie) and show it in `slot`
+// from a local blob URL: the image source is never taken from response data. The
+// address is rebuilt from the two validated parts. Anything but a PNG keeps the text.
+async function loadReplyPicture(slot, sessionId, code) {
+  let blob = null;
+  try {
+    const res = await fetch(API_BASE + '/sessions/' + encodeURIComponent(sessionId) +
+                            '/pictures/' + encodeURIComponent(code),
+                            { credentials: 'same-origin', redirect: 'manual' });
+    if (res.ok) blob = await res.blob();
+  } catch (e) { blob = null; }
+  if (!blob || blob.type !== 'image/png') return;
+  const img = document.createElement('img');
+  img.className = 'reply-picture';
+  img.setAttribute('alt', 'Redacted picture from the uploaded document');
+  img.src = URL.createObjectURL(new Blob([blob], { type: 'image/png' }));
+  slot.textContent = '';
+  slot.appendChild(img);
+}
+
+function appendAssistantMessage(text, images) {
+  const list = Array.isArray(images) ? images : [];
+  if (!list.length || String(text).indexOf('[[image:') < 0) return appendMessage('assistant', text);
+  const row = document.createElement('div');
+  row.className = 'msg assistant';
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  const parts = String(text).split(/\[\[image:(\d{1,3})\]\]/);
+  for (let i = 0; i < parts.length; i++) {
+    if (i % 2 === 0) {
+      if (parts[i]) bubble.appendChild(document.createTextNode(parts[i]));
+      continue;
+    }
+    const pic = list.find(function (p) { return p && String(p.key) === parts[i]; });
+    const ref = pic ? PICTURE_URL_RE.exec(String(pic.url || '')) : null;
+    if (!ref) {
+      bubble.appendChild(document.createTextNode('[picture]'));
+      continue;
+    }
+    const slot = document.createElement('span');
+    slot.className = 'reply-picture-slot';
+    slot.textContent = '[picture]';
+    bubble.appendChild(slot);
+    loadReplyPicture(slot, ref[1], ref[2]);
+  }
+  row.appendChild(bubble);
+  threadEl.appendChild(row);
+  scrollToBottom();
+  return row;
+}
+
+// Render the USER's own turn from the server-confirmed display text
+// (ChatResponse.processed_input) rather than the raw composer input, so raw PII is
+// never shown before the firewall has seen it: the firewall decides what is safe to show (masks stay
+// masked; reversible tokens are re-hydrated to real values for the owner). When
+// `blocked` is true the turn was rejected, so it is shown struck-through with a
+// "Blocked" badge and no assistant answer follows.
+function appendUserMessage(text, blocked) {
+  const row = document.createElement('div');
+  row.className = 'msg user';
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble' + (blocked ? ' blocked' : '');
+  if (blocked) {
+    const badge = document.createElement('span');
+    badge.className = 'blocked-badge';
+    badge.textContent = 'Blocked';
+    const body = document.createElement('span');
+    body.className = 'blocked-text';
+    body.textContent = text;                 // textContent => no HTML injection
+    bubble.appendChild(badge);
+    bubble.appendChild(body);
+  } else {
+    bubble.textContent = text;               // textContent => no HTML injection
+  }
+  row.appendChild(bubble);
+  threadEl.appendChild(row);
+  scrollToBottom();
+  return row;
+}
+function appendSystem(text) {
+  const row = document.createElement('div');
+  row.className = 'msg system';
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  bubble.textContent = text;
+  row.appendChild(bubble);
+  threadEl.appendChild(row);
+  scrollToBottom();
+}
+function showTyping() {
+  const row = document.createElement('div');
+  row.className = 'msg assistant';
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble typing';
+  bubble.innerHTML = '<span></span><span></span><span></span>';  // static markup only
+  row.appendChild(bubble);
+  threadEl.appendChild(row);
+  scrollToBottom();
+  return row;
+}
+
+// Summarize detected entities by type -> a row of chips.
+function buildChips(entities) {
+  if (!entities || !entities.length) return null;
+  const counts = {};
+  entities.forEach(function (e) {
+    const t = (e && e.type) ? String(e.type) : 'PII';
+    counts[t] = (counts[t] || 0) + 1;
+  });
+  const wrap = document.createElement('div');
+  wrap.className = 'chips';
+  Object.keys(counts).sort().forEach(function (type) {
+    const chip = document.createElement('span');
+    chip.className = 'chip';
+    chip.textContent = counts[type] > 1 ? (type + ' ×' + counts[type]) : type;
+    wrap.appendChild(chip);
+  });
+  return wrap;
+}
+
+// Distinct, sorted PII type list from an entities array (by their `type` field).
+function distinctTypes(entities) {
+  const seen = {};
+  const out = [];
+  (entities || []).forEach(function (e) {
+    const t = (e && e.type) ? String(e.type) : '';
+    if (t && !seen[t]) { seen[t] = 1; out.push(t); }
+  });
+  return out.sort();
+}
+
+// BLOCK warning. `block` = { layer, reason } from ChatResponse / the stored turn:
+//   L1 -> Layer 1 policy or semantic rule; nothing was sent to the model.
+//   L2 -> the Bedrock Guardrail fired on the (already masked/tokenized) prompt,
+//         the replayed history or the model reply.
+//   L3 -> the model refused with PII_DETECTED.
+// No layer (a turn stored before the layer was recorded, or an older backend):
+// the Layer 1 wording, naming only the types whose action was "block".
+// `reason` is built server-side from fixed text and type names; never a value.
+function showBlockedWarning(entities, blockedTypes, block) {
+  block = block || {};
+  const layer = block.layer || '';
+  const row = document.createElement('div');
+  row.className = 'msg system';
+  const box = document.createElement('div');
+  box.className = 'alert alert-block';
+  const title = document.createElement('div');
+  title.className = 'alert-title';
+  title.textContent = '⛔ Request blocked by PII Firewall';
+  box.appendChild(title);
+  if (block.reason) {
+    const reason = document.createElement('div');
+    reason.className = 'alert-reason';
+    reason.textContent = block.reason;       // textContent => no HTML injection
+    box.appendChild(reason);
+  }
+  const body = document.createElement('div');
+  body.className = 'alert-body';
+  const named = (blockedTypes && blockedTypes.length) ? blockedTypes : null;
+  if (layer === 'L2') {
+    body.textContent = 'Layer 1 had already masked or tokenized the prompt. The Bedrock Guardrail '
+      + (named ? 'flagged ' + named.join(', ') + ', so ' : 'intervened, so ')
+      + 'the answer was withheld.';
+  } else if (layer === 'L3') {
+    body.textContent = 'Layer 1 had already masked or tokenized the prompt. The model refused it '
+      + 'under its PII policy, so there is no answer.';
+  } else if (!layer && !named && (entities || []).length
+             && (entities || []).every(function (e) { return e && e.action && e.action !== 'block'; })) {
+    // An older stored turn: no layer recorded, and Layer 1 blocked none of its
+    // entities, so a later layer (Guardrail or model) blocked it.
+    body.textContent = 'Layer 1 had masked or tokenized this older message; a later layer '
+      + '(the Bedrock Guardrail or the model) blocked it. The layer was not recorded.';
+  } else {
+    const ents = (entities || []).filter(function (e) {
+      return !layer && e && e.action ? e.action === 'block' : true;
+    });
+    const types = named || distinctTypes(ents);
+    body.textContent = types.length
+      ? ('This request contains PII (' + types.join(', ') + ') and was not sent to the model. Remove the personal data and try again.')
+      : 'Personal data was detected, so this request was not sent to the model. Remove the personal data and try again.';
+    const chips = buildChips(ents);
+    box.appendChild(body);
+    if (chips) box.appendChild(chips);
+    row.appendChild(box);
+    threadEl.appendChild(row);
+    scrollToBottom();
+    return;
+  }
+  box.appendChild(body);
+  row.appendChild(box);
+  threadEl.appendChild(row);
+  scrollToBottom();
+}
+
+// TOKENIZE (pseudonymize): reversible tokens egressed; the answer was re-hydrated
+// back to the real values for the trusted, in-country recipient.
+function showTokenizeNotice(count, entities) {
+  const row = document.createElement('div');
+  row.className = 'msg system';
+  const box = document.createElement('div');
+  box.className = 'alert alert-info';
+  const title = document.createElement('div');
+  title.className = 'alert-title';
+  title.textContent = '🔒 ' + count + ' entit' + (count === 1 ? 'y was' : 'ies were') + ' tokenized in this prompt';
+  const body = document.createElement('div');
+  body.className = 'alert-body';
+  body.textContent = 'Layer 1 replaced these values with reversible tokens before the prompt was sent, so the model saw only the tokens.';
+  box.appendChild(title);
+  box.appendChild(body);
+  const chips = buildChips(entities);
+  if (chips) box.appendChild(chips);
+  row.appendChild(box);
+  threadEl.appendChild(row);
+  scrollToBottom();
+}
+
+// RESTORED: tokens in the model's answer were looked up in this chat session's token
+// store (in the Local Zone) and replaced with the real values for the owner. `types`
+// is the {type: count} summary from the server; never a value.
+function showRestoredNotice(count, types) {
+  const row = document.createElement('div');
+  row.className = 'msg system';
+  const box = document.createElement('div');
+  box.className = 'alert alert-info alert-restored';
+  const title = document.createElement('div');
+  title.className = 'alert-title';
+  title.textContent = '🔓 ' + count + ' value' + (count === 1 ? '' : 's') + ' in this answer restored from your session\'s token store';
+  const body = document.createElement('div');
+  body.className = 'alert-body';
+  body.textContent = 'The model answered with tokens. Before showing you the answer, the firewall looked them up in this chat session\'s token store in the Local Zone and put the real values back.';
+  box.appendChild(title);
+  box.appendChild(body);
+  const chips = buildChipsFromCounts(types);
+  if (chips) box.appendChild(chips);
+  row.appendChild(box);
+  threadEl.appendChild(row);
+  scrollToBottom();
+}
+
+// MASK: a one-way asterisk mask egressed; masking is irreversible, so the model's
+// response keeps the masked form (there is nothing to re-hydrate).
+function showMaskNotice(count, entities) {
+  const row = document.createElement('div');
+  row.className = 'msg system';
+  const box = document.createElement('div');
+  box.className = 'alert alert-notice';
+  const title = document.createElement('div');
+  title.className = 'alert-title';
+  title.textContent = '⚠️ ' + count + ' entit' + (count === 1 ? 'y was' : 'ies were') + ' masked (one-way) before processing';
+  const body = document.createElement('div');
+  body.className = 'alert-body';
+  body.textContent = 'Layer 1 replaced these values with asterisks before sending them to the model. Masking is irreversible, so the response keeps the masked form.';
+  box.appendChild(title);
+  box.appendChild(body);
+  const chips = buildChips(entities);
+  if (chips) box.appendChild(chips);
+  row.appendChild(box);
+  threadEl.appendChild(row);
+  scrollToBottom();
+}
+
+/* -----------------------------------------------------------------------
+   One chat turn -> the thread. Used by the LIVE reply (postChatTurn) and by a
+   RELOADED session (loadMessages), so the two always render the same badge,
+   warning and notices.
+     turn = { userText, reply, blocked, entities, blockedTypes, blockedLayer,
+              blockedReason, maskedCount, tokenizedCount, restoredCount, restoredTypes }
+   `reply` null/undefined -> no assistant bubble. Counts that are not numbers
+   fall back to the per-entity `action` values.
+   ---------------------------------------------------------------------*/
+function renderTurn(turn, opts) {
+  opts = opts || {};
+  const renderUser = (opts.renderUserTurn !== false) && turn.userText != null;
+  const ents = Array.isArray(turn.entities) ? turn.entities : [];
+  if (turn.blocked) {
+    // BLOCK: struck-through user turn with the "Blocked" badge, then the red
+    // warning naming the layer. There is no AI answer to show.
+    if (renderUser) appendUserMessage(turn.userText, true);
+    showBlockedWarning(ents, turn.blockedTypes || [],
+      { layer: turn.blockedLayer || '', reason: turn.blockedReason || '' });
+    return;
+  }
+  if (renderUser) appendUserMessage(turn.userText, false);
+  if (turn.reply != null) appendAssistantMessage(turn.reply, turn.images);
+  if (turn.reply != null && turn.restoredCount > 0) showRestoredNotice(turn.restoredCount, turn.restoredTypes);
+  const tokEnts = ents.filter(function (e) { return e && e.action === 'tokenize'; });
+  const maskEnts = ents.filter(function (e) { return e && e.action === 'mask'; });
+  const tokenized = (typeof turn.tokenizedCount === 'number') ? turn.tokenizedCount : tokEnts.length;
+  const masked = (typeof turn.maskedCount === 'number') ? turn.maskedCount : maskEnts.length;
+  // A mixed message can both tokenize and mask, so show each relevant banner.
+  if (tokenized > 0) showTokenizeNotice(tokenized, tokEnts);
+  if (masked > 0) showMaskNotice(masked, maskEnts);
+}
+
+// A question typed together with an attached document is sent as the question, this
+// separator, then the document's tokenized text. The user's bubble shows only the part
+// before it (live and after a reload).
+function documentSeparator() { return '\n\n--- Attached document ---\n\n'; }
+
+function userPart(text) {
+  const s = (text == null) ? '' : String(text);
+  const at = s.indexOf(documentSeparator());
+  return at >= 0 ? s.slice(0, at) : s;
+}
+
+// POST /chat response -> turn. `sentText` is only the fallback for an older
+// backend that does not return processed_input.
+function turnFromChatResponse(data, sentText) {
+  const shown = (data.processed_input != null && data.processed_input !== '')
+    ? data.processed_input : sentText;
+  return {
+    userText: userPart(shown),
+    reply: data.was_blocked ? null : (data.response != null ? data.response : '(empty response)'),
+    blocked: !!data.was_blocked,
+    entities: Array.isArray(data.pii_detected) ? data.pii_detected : [],
+    blockedTypes: data.blocked_types || [],
+    blockedLayer: data.blocked_layer || '',
+    blockedReason: data.blocked_reason || '',
+    maskedCount: data.masked_count,
+    tokenizedCount: data.tokenized_count,
+    restoredCount: data.restored_count,
+    restoredTypes: data.restored_types,
+    images: Array.isArray(data.images) ? data.images : []
+  };
+}
+
+// GET /sessions/{id}/messages -> turns. A user row and the reply row after it are
+// one turn. A blocked row's stored reply is the block notice, which the live turn
+// does not show either, so it is skipped. A row without was_blocked (older
+// backend) is blocked when action_taken is BLOCK.
+function turnsFromStoredMessages(msgs) {
+  const turns = [];
+  for (let i = 0; i < msgs.length; i++) {
+    const m = msgs[i] || {};
+    const content = (m.content != null ? m.content : '');
+    if (m.role !== 'user') {
+      turns.push({ userText: null, reply: content, blocked: false, entities: [],
+                   images: Array.isArray(m.images) ? m.images : [] });
+      continue;
+    }
+    const next = msgs[i + 1];
+    const hasReply = !!(next && next.role && next.role !== 'user');
+    if (hasReply) i++;
+    const blocked = (typeof m.was_blocked === 'boolean')
+      ? m.was_blocked
+      : String(m.action_taken || '').toUpperCase() === 'BLOCK';
+    turns.push({
+      userText: userPart(content),
+      reply: (!blocked && hasReply) ? (next.content != null ? next.content : '') : null,
+      blocked: blocked,
+      entities: Array.isArray(m.pii_detected) ? m.pii_detected : [],
+      blockedTypes: m.blocked_types || [],
+      blockedLayer: m.blocked_layer || '',
+      blockedReason: m.blocked_reason || '',
+      maskedCount: m.masked_count,
+      tokenizedCount: m.tokenized_count,
+      restoredCount: (!blocked && hasReply) ? next.restored_count : 0,
+      restoredTypes: (!blocked && hasReply) ? next.restored_types : null,
+      images: (!blocked && hasReply && Array.isArray(next.images)) ? next.images : []
+    });
+  }
+  return turns;
+}
+
+/* -----------------------------------------------------------------------
+   Attachment + document upload helpers (POST /upload -> poll /upload/{id})
+   ---------------------------------------------------------------------*/
+function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+
+// Chips from a {type: count} summary (the /upload pii_summary shape).
+function buildChipsFromCounts(counts) {
+  const keys = counts ? Object.keys(counts) : [];
+  if (!keys.length) return null;
+  const wrap = document.createElement('div');
+  wrap.className = 'chips';
+  keys.sort().forEach(function (type) {
+    const n = counts[type];
+    const chip = document.createElement('span');
+    chip.className = 'chip';
+    chip.textContent = (n > 1) ? (type + ' ×' + n) : type;
+    wrap.appendChild(chip);
+  });
+  return wrap;
+}
+
+// Stage names of the upload job status (GET /upload/{job_id} `stage`) as shown
+// under the progress bar.
+const UPLOAD_STAGE_LABELS = {
+  reading: 'Reading the document',
+  text: 'Finding personal data in the text',
+  pictures: 'Checking pictures',
+  checks: 'Layer 2 and 3 checks',
+  publishing: 'Publishing'
+};
+
+// The progress bar in the processing bubble `row` (from appendProcessing): the job's
+// percentage and stage while it runs, hidden once the job is complete. Built on the
+// first call and updated in place; the shown percentage never goes down.
+function renderUploadProgress(row, data) {
+  let bar = row.uploadProgress;
+  if (!bar) {
+    const wrap = document.createElement('div');
+    wrap.className = 'upload-progress';
+    const track = document.createElement('div');
+    track.className = 'upload-progress-track';
+    track.setAttribute('role', 'progressbar');
+    track.setAttribute('aria-valuemin', '0');
+    track.setAttribute('aria-valuemax', '100');
+    const fill = document.createElement('div');
+    fill.className = 'upload-progress-fill';
+    track.appendChild(fill);
+    const label = document.createElement('span');
+    label.className = 'upload-progress-label';
+    wrap.appendChild(track);
+    wrap.appendChild(label);
+    (row.querySelector('.bubble') || row).appendChild(wrap);
+    bar = row.uploadProgress = { wrap: wrap, track: track, fill: fill, label: label, percent: 0 };
+  }
+  const status = data && data.status;
+  if (status !== 'processing') {
+    bar.wrap.hidden = true;
+    return bar;
+  }
+  const value = Math.floor(Number(data.progress));
+  const percent = Math.max(bar.percent, Math.min(100, Number.isFinite(value) ? Math.max(0, value) : 0));
+  bar.percent = percent;
+  const stage = Object.prototype.hasOwnProperty.call(UPLOAD_STAGE_LABELS, data.stage)
+    ? UPLOAD_STAGE_LABELS[data.stage] : '';
+  bar.fill.style.width = percent + '%';
+  bar.track.setAttribute('aria-valuenow', String(percent));
+  bar.label.textContent = percent + '%' + (stage ? ' · ' + stage : '');
+  bar.wrap.hidden = false;
+  return bar;
+}
+
+// A persistent "…working" system bubble; returns the row so the caller removes it.
+function appendProcessing(text) {
+  const row = document.createElement('div');
+  row.className = 'msg system';
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  bubble.textContent = text;
+  row.appendChild(bubble);
+  threadEl.appendChild(row);
+  scrollToBottom();
+  return row;
+}
+
+// A same-origin API call that lost its ALB session is answered with a (blocked)
+// cross-origin login redirect or a 401/403 — treat all of those as "expired".
+function isSessionExpiredStatus(res) {
+  return res.type === 'opaqueredirect' || res.status === 0 ||
+         res.status === 302 || res.status === 401 || res.status === 403;
+}
+
+function setAttachment(file) {
+  pendingFile = file;
+  attachmentName.textContent = file.name;
+  attachmentName.title = file.name;
+  attachmentBar.hidden = false;
+  attachBtn.classList.add('has-file');
+}
+
+function clearAttachment() {
+  pendingFile = null;
+  attachmentName.textContent = '';
+  attachmentBar.hidden = true;
+  attachBtn.classList.remove('has-file');
+  fileInput.value = '';   // reset so re-selecting the same file still fires 'change'
+}
+
+function onFileChosen() {
+  const file = fileInput.files && fileInput.files[0];
+  if (!file) return;
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  if (ALLOWED_UPLOAD_EXT.indexOf(ext) === -1) {
+    appendSystem('Unsupported file type "' + ext + '". Allowed: ' + ALLOWED_UPLOAD_EXT.join(', ') + '.');
+    fileInput.value = '';
+    return;
+  }
+  if (file.size > MAX_UPLOAD_MB * 1024 * 1024) {
+    appendSystem('File is too large (' + (file.size / (1024 * 1024)).toFixed(1) + ' MB). Max is ' + MAX_UPLOAD_MB + ' MB.');
+    fileInput.value = '';
+    return;
+  }
+  setAttachment(file);
+  inputEl.focus();
+}
+
+// Send either the attached document (if any) or the typed message.
+function handleSend() {
+  if (sending) return;
+  if (pendingFile) { uploadDocument(pendingFile, inputEl.value.trim()); return; }
+  sendMessage();
+}
+
+// `question` (optional): what the user typed with the attachment. With a question the
+// document text goes to /chat with that question; without one it is summarized.
+// A server-side session for this conversation: the current one, or a new one. The
+// document's token mappings are written to this session, so the answer about it can
+// be re-hydrated. Returns false when no session could be created.
+async function ensureSession() {
+  if (currentSessionId) return true;
+  const s = await createSession();
+  if (!s) return false;
+  sessionsCache.unshift(s);
+  currentSessionId = s.id;
+  setHashSession(s.id);
+  renderSessionList();
+  return true;
+}
+
+// POST /upload for `file` into the current session. A 404 "Session not found" means the
+// current conversation no longer exists on the server (it was deleted, for example by
+// "delete history on close"): start a new conversation and send the file once more.
+async function postUpload(file) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (!(await ensureSession())) return { failed: 'session' };
+    const form = new FormData();
+    form.append('file', file, file.name);   // browser sets multipart/form-data + boundary
+    // The document's token mappings go to THIS session's vault, so the answer about it
+    // (which pipes the tokenized text through /chat) re-hydrates the model's tokens.
+    form.append('session_id', currentSessionId);
+    let res;
+    try {
+      res = await fetch(API_BASE + '/upload', {
+        method: 'POST', credentials: 'same-origin', redirect: 'manual', body: form
+      });
+    } catch (err) {
+      return { failed: 'expired' };
+    }
+    if (res.status === 404 && attempt === 0) {
+      const detail = await res.clone().text().catch(function () { return ''; });
+      if (detail.indexOf('Session not found') >= 0) {
+        currentSessionId = null;
+        appendSystem('This conversation no longer exists on the server; the document goes to a new conversation.');
+        continue;
+      }
+    }
+    return { res: res };
+  }
+  return { failed: 'session' };
+}
+
+async function uploadDocument(file, question) {
+  appendMessage('user', '📎 ' + file.name);
+  clearAttachment();
+  setSending(true);
+  const processing = appendProcessing(question
+    ? 'Processing document… your question will be sent as soon as it is ready.'
+    : 'Processing document… this can take a little while for multi-page files.');
+
+  const posted = await postUpload(file);
+  if (posted.failed) {
+    processing.remove();
+    setSending(false);
+    if (posted.failed === 'expired') showSessionExpired();
+    inputEl.focus();
+    return;
+  }
+  const res = posted.res;
+
+  if (isSessionExpiredStatus(res)) { processing.remove(); setSending(false); showSessionExpired(); return; }
+  if (!res.ok) {
+    processing.remove();
+    const detail = await res.text().catch(function () { return ''; });
+    appendSystem('Upload failed (HTTP ' + res.status + ').' + (detail ? ' ' + detail.slice(0, 300) : ''));
+    setSending(false);
+    inputEl.focus();
+    return;
+  }
+
+  let job;
+  try { job = await res.json(); }
+  catch (err) { processing.remove(); appendSystem('Received a malformed response from the server.'); setSending(false); return; }
+
+  if (!job || !job.job_id) {
+    processing.remove();
+    appendSystem('Upload did not return a job id; cannot track processing.');
+    setSending(false);
+    return;
+  }
+
+  let result;
+  try {
+    result = await pollUpload(job.job_id, function (data) { renderUploadProgress(processing, data); });
+  } catch (err) {
+    processing.remove();
+    setSending(false);
+    if (err && err.message === 'session') { showSessionExpired(); return; }
+    appendSystem(err && err.message === 'timeout'
+      ? 'The document is still processing — please check back shortly.'
+      : ('Could not retrieve document status' + (err && err.message ? ': ' + err.message : '.')));
+    inputEl.focus();
+    return;
+  }
+
+  processing.remove();
+  if (result.status !== 'complete') {
+    appendSystem('Document processing failed' + (result.error ? ': ' + result.error : '.'));
+    setSending(false);
+    inputEl.focus();
+    return;
+  }
+
+  // The poll response (GET /upload/{job_id}) has no job_id, so pass the one
+  // from the initial POST /upload response through for the redacted-doc link.
+  showUploadResult(file.name, result, job.job_id);
+
+  // Auto-analysis: the extracted text is already tokenized (PII-free), so pipe it
+  // through the SAME /chat flow the composer uses. Bedrock returns a summary, the
+  // answer is re-hydrated for the owner, and the turn is stored in the CURRENT
+  // session so the document becomes context for follow-up questions. Release the
+  // upload's send-lock first, since postChatTurn guards on `sending` and re-takes it.
+  setSending(false);
+  const docText = (result.tokenized_text || '').trim();
+  if (!docText && !question) {
+    inputEl.focus();
+    return;
+  }
+  if (question) {
+    // The user's own question about the document: their bubble shows the question
+    // (from the server's processed_input, so after Layer 1), not the document text.
+    const accepted = await postChatTurn(question + documentSeparator()
+      + (docText || '(The attached file has no readable text after redaction.)'));
+    if (accepted) { inputEl.value = ''; autoGrow(); }
+    return;
+  }
+  // No question: render only the assistant's analysis (renderUserTurn:false). The
+  // "📎 filename" bubble + the upload result card above already represent this turn,
+  // so echoing the large tokenized prompt back as a user bubble would be redundant.
+  const prompt = 'Analyze and summarize this document:\n\n' + docText;
+  await postChatTurn(prompt, { renderUserTurn: false });
+}
+
+// Poll GET /upload/{job_id} until the job is 'complete' or 'failed'. `onStatus`
+// (optional) receives every status read, for the progress bar.
+async function pollUpload(jobId, onStatus) {
+  for (let attempt = 0; attempt < UPLOAD_POLL_MAX_ATTEMPTS; attempt++) {
+    await sleep(UPLOAD_POLL_INTERVAL_MS);
+    let res;
+    try {
+      res = await fetch(API_BASE + '/upload/' + encodeURIComponent(jobId), {
+        credentials: 'same-origin',
+        redirect: 'manual'
+      });
+    } catch (err) {
+      throw new Error('session');
+    }
+    if (isSessionExpiredStatus(res)) throw new Error('session');
+    if (res.status === 404) throw new Error('job not found');
+    if (!res.ok) continue;                 // transient upstream blip -> retry
+    let data;
+    try { data = await res.json(); } catch (err) { continue; }
+    if (onStatus && data) onStatus(data);
+    if (data.status === 'complete' || data.status === 'failed') return data;
+    // status === 'processing' -> keep polling
+  }
+  throw new Error('timeout');
+}
+
+// Render the redaction result: PII summary chips, page count, redacted link,
+// and a preview of the tokenized (PII-free) extracted text.
+// `jobId` is passed in from the POST /upload response because the poll response
+// (GET /upload/{job_id}) does not echo the job id back.
+// Title, one line per action Layer 1 took, and a closing sentence for the upload result
+// card, from the job's action counts (data.actions). An older job without them falls
+// back to the detected-type counts (data.pii_summary).
+function uploadResultText(filename, data) {
+  const n = function (v) { return (typeof v === 'number' && v > 0) ? v : 0; };
+  const plural = function (count, one, many) { return count + ' ' + (count === 1 ? one : many); };
+  const actions = (data && data.actions) || null;
+  if (!actions) {
+    const summary = (data && data.pii_summary) || {};
+    const total = Object.keys(summary).reduce(function (sum, k) { return sum + n(summary[k]); }, 0);
+    return total > 0
+      ? { title: '🔒 Document processed — ' + plural(total, 'PII item', 'PII items') + ' found',
+          lines: [],
+          body: 'Layer 1 checked “' + filename + '” inside the sovereign boundary and applied the ' +
+            'policy of each type. Only the redacted document and its tokenized text go on to the Region checks.' }
+      : { title: '📄 Document processed — no PII detected', lines: [],
+          body: 'Layer 1 checked the text and pictures of “' + filename + '” inside the sovereign ' +
+            'boundary. No personal data was found, so nothing was redacted or tokenized.' };
+  }
+  const text = actions.text || {};
+  const pics = actions.pictures || {};
+  const textTypes = actions.text_types || {};
+  const picTypes = actions.picture_types || {};
+  // ": NAME ×2, EMAIL" from {TYPE: count}, or '' when the job carries no types.
+  const typesOf = function (byType) {
+    const keys = Object.keys(byType || {}).filter(function (k) { return n(byType[k]); }).sort();
+    return keys.length ? ': ' + keys.map(function (k) {
+      return byType[k] > 1 ? k + ' ×' + byType[k] : k;
+    }).join(', ') : '';
+  };
+  const lines = [];
+  if (n(text.pseudonymize)) lines.push(plural(n(text.pseudonymize), 'value', 'values') +
+    ' de-identified with reversible tokens (shown to you again in answers)' + typesOf(textTypes.pseudonymize));
+  if (n(text.mask)) lines.push(plural(n(text.mask), 'value', 'values') +
+    ' masked (one-way, cannot be restored)' + typesOf(textTypes.mask));
+  if (n(text.block)) lines.push(plural(n(text.block), 'value', 'values') +
+    ' blocked (removed from the text for good)' + typesOf(textTypes.block));
+  if (n(pics.blur)) lines.push(plural(n(pics.blur), 'picture', 'pictures') + ' blurred' + typesOf(picTypes.blur));
+  if (n(pics.box)) lines.push(plural(n(pics.box), 'picture', 'pictures') + ' blacked out' + typesOf(picTypes.box));
+  if (n(text.ignore)) lines.push(plural(n(text.ignore), 'value', 'values') +
+    ' left as is, their type is set to ignore' + typesOf(textTypes.ignore));
+  if (n(pics.ignore)) lines.push(plural(n(pics.ignore), 'picture', 'pictures') +
+    ' with personal data left visible, their type is set to ignore' + typesOf(picTypes.ignore));
+  if (n(actions.pictures_clean)) lines.push(plural(n(actions.pictures_clean), 'picture', 'pictures') +
+    ' checked: no personal data');
+  const acted = n(text.pseudonymize) + n(text.mask) + n(text.block) + n(pics.blur) + n(pics.box);
+  if (acted > 0) {
+    return { title: '🔒 Document processed — ' + plural(acted, 'item', 'items') + ' of personal data protected',
+      lines: lines,
+      body: 'Layer 1 did this to “' + filename + '” inside the sovereign boundary. Only the redacted ' +
+        'document and its tokenized text go on to the Region checks.' };
+  }
+  if (n(pics.ignore)) {
+    return { title: '📄 Document processed — nothing redacted, personal data left visible by policy',
+      lines: lines,
+      body: 'Layer 1 checked “' + filename + '” inside the sovereign boundary. The policy of the types ' +
+        'it found is set to ignore, so nothing was redacted or tokenized.' };
+  }
+  if (n(text.ignore)) {
+    return { title: '📄 Document processed — nothing redacted', lines: lines,
+      body: 'Layer 1 checked “' + filename + '” inside the sovereign boundary. It found only values of ' +
+        'types whose policy is set to ignore, so nothing was redacted or tokenized.' };
+  }
+  return { title: '📄 Document processed — no PII detected', lines: lines,
+    body: 'Layer 1 checked the text and pictures of “' + filename + '” inside the sovereign boundary. ' +
+      'No personal data was found, so nothing was redacted or tokenized.' };
+}
+
+// The type chips of the upload result card: the types Layer 1 acted on (de-identified,
+// masked, blocked, blurred, blacked out), counted like the card's lines. Types left as
+// is are named on their own line instead. An older job without action types falls back
+// to the detected-type counts.
+function uploadResultChips(data) {
+  const actions = (data && data.actions) || null;
+  if (!actions || (!actions.text_types && !actions.picture_types)) return (data && data.pii_summary) || {};
+  const out = {};
+  const add = function (byType) {
+    Object.keys(byType || {}).forEach(function (k) {
+      if (typeof byType[k] === 'number' && byType[k] > 0) out[k] = (out[k] || 0) + byType[k];
+    });
+  };
+  const textTypes = actions.text_types || {};
+  const picTypes = actions.picture_types || {};
+  ['pseudonymize', 'mask', 'block'].forEach(function (k) { add(textTypes[k]); });
+  ['blur', 'box'].forEach(function (k) { add(picTypes[k]); });
+  return out;
+}
+
+function showUploadResult(filename, data, jobId) {
+
+  const row = document.createElement('div');
+  row.className = 'msg system';
+  const box = document.createElement('div');
+  box.className = 'alert alert-notice';
+
+  const text = uploadResultText(filename, data);
+  const title = document.createElement('div');
+  title.className = 'alert-title';
+  title.textContent = text.title;
+  box.appendChild(title);
+
+  if (text.lines.length) {
+    const list = document.createElement('ul');
+    list.className = 'alert-actions';
+    text.lines.forEach(function (line) {
+      const item = document.createElement('li');
+      item.textContent = line;
+      list.appendChild(item);
+    });
+    box.appendChild(list);
+  }
+
+  const body = document.createElement('div');
+  body.className = 'alert-body';
+  body.textContent = text.body;
+  box.appendChild(body);
+
+  const chips = buildChipsFromCounts(uploadResultChips(data));
+  if (chips) box.appendChild(chips);
+
+  if (typeof data.page_count === 'number') {
+    const meta = document.createElement('div');
+    meta.className = 'doc-meta';
+    meta.textContent = data.page_count + ' page' + (data.page_count === 1 ? '' : 's') + ' rasterized';
+    box.appendChild(meta);
+  }
+
+  // Redacted rendition: served through the same-origin proxy endpoint
+  // (GET /upload/{job_id}/redacted) so it streams via the ALB under the Cognito
+  // session, rather than a presigned S3 URL that is only reachable inside the VPC.
+  if (jobId && data.status === 'complete') {
+    const link = document.createElement('a');
+    link.className = 'doc-link';
+    // A constant same-origin path; only the URL-encoded job id is appended to it.
+    link.href = '/upload/' + encodeURIComponent(jobId) + '/redacted';
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = 'View redacted document ↗';
+    box.appendChild(link);
+  }
+
+  // The tokenized extracted text carries no raw PII, so it is safe to surface.
+  if (data.tokenized_text && data.tokenized_text.trim()) {
+    const pre = document.createElement('div');
+    pre.className = 'token-preview';
+    pre.textContent = data.tokenized_text;
+    box.appendChild(pre);
+  }
+
+  row.appendChild(box);
+  threadEl.appendChild(row);
+  scrollToBottom();
+}
+
+function setSending(state) {
+  sending = state;
+  sendBtn.disabled = state;
+  inputEl.disabled = state;
+  attachBtn.disabled = state;
+  modelBtn.disabled = state;
+  if (state) closeModelMenu();
+}
+function autoGrow() {
+  inputEl.style.height = 'auto';
+  inputEl.style.height = Math.min(inputEl.scrollHeight, 160) + 'px';
+}
+
+/* -----------------------------------------------------------------------
+   Session handling. When the ALB session cookie has expired, an API call is
+   redirected (302) to the Cognito hosted UI. A cross-origin login redirect
+   cannot be consumed by fetch(), so we request `redirect: 'manual'` and treat
+   the resulting opaque redirect (or a 401/403) as "session expired": show the
+   overlay and let the user reload, which re-runs the ALB login flow.
+   ---------------------------------------------------------------------*/
+function showSessionExpired() {
+  setSending(false);
+  gateEl.classList.add('show');
+}
+
+/* -----------------------------------------------------------------------
+   Post one turn to POST /chat and render it (same-origin; the ALB session cookie
+   is implicit). Shared by the composer (sendMessage) and the post-upload document
+   auto-analysis so BOTH paths behave identically: a typing indicator, the PII-safe
+   user turn rendered from the server's `processed_input`, the assistant answer, the
+   tokenize/mask banners, token re-hydration, and session persistence (the turn is
+   attached to `currentSessionId`, so it becomes context for follow-up questions).
+
+   `opts.renderUserTurn` (default true) controls whether the user's own bubble is
+   drawn. The document auto-analysis passes false because the upload result card
+   already represents that turn.
+
+   Returns true when a turn was accepted and rendered (answered OR blocked), and
+   false on a session-expiry / HTTP / parse error — so the composer caller can keep
+   the user's text for a retry instead of clearing it.
+   ---------------------------------------------------------------------*/
+async function postChatTurn(text, opts) {
+  opts = opts || {};
+  const renderUserTurn = (opts.renderUserTurn !== false);
+  if (!text || sending) return false;
+
+  // Ensure there is a server-side session to attach this turn to (persisted so a
+  // reload restores it from PostgreSQL).
+  if (!currentSessionId) {
+    const s = await createSession();
+    if (!s) return false;
+    sessionsCache.unshift(s);
+    currentSessionId = s.id;
+    setHashSession(s.id);
+    renderSessionList();
+  }
+
+  // Do NOT optimistically render the raw input here. It may contain
+  // PII the firewall will mask/tokenize or block, so rendering it now would flash
+  // un-classified raw PII in the bubble (and would disagree with what a reload
+  // shows). We show only the typing indicator and render the user's bubble from the
+  // server's `processed_input` once the response arrives.
+  setSending(true);
+  const typing = showTyping();
+
+  let res;
+  try {
+    res = await fetch(API_BASE + '/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      // Same-origin request: the browser attaches the ALB session cookie itself.
+      credentials: 'same-origin',
+      // Do NOT follow the cross-origin login redirect; detect it instead.
+      redirect: 'manual',
+      body: JSON.stringify({ message: text, session_id: currentSessionId, model: selectedModel })
+    });
+  } catch (err) {
+    typing.remove();
+    setSending(false);
+    // A thrown error here is typically the browser blocking a followed
+    // cross-origin login redirect — i.e. the session expired.
+    showSessionExpired();
+    inputEl.focus();
+    return false;
+  }
+
+  typing.remove();
+
+  // Session expired -> ALB/app redirected us to the Cognito hosted UI.
+  if (res.type === 'opaqueredirect' || res.status === 0 || res.status === 302) {
+    showSessionExpired();
+    return false;
+  }
+  if (res.status === 401 || res.status === 403) {
+    showSessionExpired();
+    return false;
+  }
+  if (!res.ok) {
+    const detail = await res.text().catch(function () { return ''; });
+    appendSystem('Request failed (HTTP ' + res.status + ').' + (detail ? ' ' + detail.slice(0, 300) : ''));
+    setSending(false);
+    inputEl.focus();
+    return false;
+  }
+
+  let accepted = false;
+  try {
+    const data = await res.json();
+    if (data.session_id) { currentSessionId = data.session_id; }
+
+    // The server returns the SAFE text to show for the user's OWN turn: masked
+    // values stay masked, reversible tokens are re-hydrated to the real values for
+    // the authorized owner (exactly what a reload renders). The same renderTurn
+    // draws a reloaded session, so a tab switch shows the same badges and notices.
+    renderTurn(turnFromChatResponse(data, text), { renderUserTurn: renderUserTurn });
+    accepted = true;
+    // Refresh the sidebar so the (possibly new) title, message count and order update.
+    refreshSessions();
+  } catch (err) {
+    appendSystem('Received a malformed response from the server.');
+  } finally {
+    setSending(false);
+    inputEl.focus();
+  }
+  return accepted;
+}
+
+/* -----------------------------------------------------------------------
+   Send the composer's text to /chat, clearing it only once the turn is accepted.
+   ---------------------------------------------------------------------*/
+async function sendMessage() {
+  const text = inputEl.value.trim();
+  if (!text || sending) return;
+  const accepted = await postChatTurn(text);
+  if (accepted) {
+    // The turn was accepted and rendered from the server response, so it is now
+    // safe to clear the composer. (On an error path postChatTurn returns false and
+    // we leave the text in place so the user can retry without retyping.)
+    inputEl.value = '';
+    autoGrow();
+  }
+}
+
+/* -----------------------------------------------------------------------
+   Logout. Navigate to the SAME-ORIGIN backend route GET /logout. The ALB
+   forwards /logout with a plain forward (NO authenticate-cognito action), so the
+   session cookie is not refreshed on the way in; the backend then expires both
+   AWSELBAuthSessionCookie shards (they are httpOnly, so only the server can clear
+   them) and 302-redirects to the Cognito hosted-UI logout endpoint. Cognito ends
+   its own session and returns the user to the ALB, which -- now that no valid
+   session cookie remains -- prompts for a fresh login.
+   ---------------------------------------------------------------------*/
+function logout() {
+  window.location.href = '/logout';   // same-origin: expires ALB cookies, then Cognito logout
+}
+
+/* -----------------------------------------------------------------------
+   Session sidebar. Conversations are stored in PostgreSQL (not localStorage);
+   the URL hash (#session=<id>) remembers the selection across reloads.
+   ---------------------------------------------------------------------*/
+function apiFetch(path, opts) {
+  return fetch(API_BASE + path,
+    Object.assign({ credentials: 'same-origin', redirect: 'manual' }, opts || {}));
+}
+
+// A short, human date: time for today, else "Mon D".
+function fmtDate(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  const now = new Date();
+  return (d.toDateString() === now.toDateString())
+    ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+function setHashSession(id) {
+  try { history.replaceState(null, '', '#session=' + encodeURIComponent(id)); }
+  catch (e) { location.hash = 'session=' + encodeURIComponent(id); }
+}
+function hashSession() {
+  const m = /(?:^|[#&])session=([^&]+)/.exec(location.hash || '');
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+function renderSessionList() {
+  sessionListEl.textContent = '';
+  if (!sessionsCache.length) {
+    const empty = document.createElement('div');
+    empty.className = 'session-empty';
+    empty.textContent = 'No conversations yet.';
+    sessionListEl.appendChild(empty);
+    return;
+  }
+  sessionsCache.forEach(function (s) {
+    const item = document.createElement('div');
+    item.className = 'session-item' + (s.id === currentSessionId ? ' active' : '');
+    item.setAttribute('role', 'listitem');
+    item.tabIndex = 0;
+    if (s.id === currentSessionId) item.setAttribute('aria-current', 'true');
+
+    const title = document.createElement('div');
+    title.className = 'session-title';
+    const label = s.title || 'New conversation';
+    title.textContent = label;
+    title.title = label;
+
+    const meta = document.createElement('div');
+    meta.className = 'session-meta';
+    const when = document.createElement('span');
+    when.textContent = fmtDate(s.updated_at || s.created_at);
+    const count = document.createElement('span');
+    const n = s.message_count || 0;
+    count.textContent = n + (n === 1 ? ' msg' : ' msgs');
+    meta.appendChild(when);
+    meta.appendChild(count);
+
+    const del = document.createElement('button');
+    del.className = 'session-del';
+    del.type = 'button';
+    del.title = 'Delete conversation';
+    del.setAttribute('aria-label', 'Delete conversation');
+    del.textContent = '🗑';
+    del.addEventListener('click', function (e) { e.stopPropagation(); deleteSession(s.id); });
+
+    item.appendChild(title);
+    item.appendChild(meta);
+    item.appendChild(del);
+    item.addEventListener('click', function () { selectSession(s.id); closeSidebarMobile(); });
+    item.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectSession(s.id); closeSidebarMobile(); }
+    });
+    sessionListEl.appendChild(item);
+  });
+}
+
+async function refreshSessions() {
+  let res;
+  try { res = await apiFetch('/sessions?limit=100'); }
+  catch (err) { return; }
+  if (isSessionExpiredStatus(res)) { showSessionExpired(); return; }
+  if (!res.ok) return;
+  try {
+    const data = await res.json();
+    sessionsCache = (data && data.sessions) || [];
+    renderSessionList();
+  } catch (e) { /* leave the list as-is on a malformed payload */ }
+}
+
+// POST /sessions -> the new session object (or null on failure).
+async function createSession() {
+  let res;
+  try {
+    res = await apiFetch('/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+  } catch (err) { showSessionExpired(); return null; }
+  if (isSessionExpiredStatus(res)) { showSessionExpired(); return null; }
+  if (!res.ok) { appendSystem('Could not create a new conversation (HTTP ' + res.status + ').'); return null; }
+  try { return await res.json(); } catch (e) { return null; }
+}
+
+async function newSession() {
+  if (sending) return;
+  const s = await createSession();
+  if (!s) return;
+  sessionsCache.unshift(s);
+  currentSessionId = s.id;
+  setHashSession(s.id);
+  renderSessionList();
+  clearThread();
+  showWelcome();
+  closeSidebarMobile();
+  inputEl.focus();
+}
+
+function clearThread() { threadEl.textContent = ''; }
+
+async function selectSession(id) {
+  if (!id || id === currentSessionId) return;
+  currentSessionId = id;
+  setHashSession(id);
+  renderSessionList();
+  await loadMessages(id);
+}
+
+// GET /sessions/{id}/messages -> render the stored (re-hydrated) conversation.
+async function loadMessages(id) {
+  clearThread();
+  let res;
+  try { res = await apiFetch('/sessions/' + encodeURIComponent(id) + '/messages'); }
+  catch (err) { showSessionExpired(); return; }
+  if (isSessionExpiredStatus(res)) { showSessionExpired(); return; }
+  if (res.status === 404) { appendSystem('This conversation no longer exists.'); return; }
+  if (!res.ok) { appendSystem('Could not load the conversation (HTTP ' + res.status + ').'); return; }
+  let data;
+  try { data = await res.json(); } catch (e) { return; }
+  const msgs = (data && data.messages) || [];
+  if (!msgs.length) { showWelcome(); return; }
+  // Same renderer as the live turn: badge, block warning, mask/tokenize notices.
+  turnsFromStoredMessages(msgs).forEach(function (t) { renderTurn(t); });
+  scrollToBottom();
+}
+
+async function deleteSession(id) {
+  if (!window.confirm('Delete this conversation? This cannot be undone.')) return;
+  let res;
+  try { res = await apiFetch('/sessions/' + encodeURIComponent(id), { method: 'DELETE' }); }
+  catch (err) { showSessionExpired(); return; }
+  if (isSessionExpiredStatus(res)) { showSessionExpired(); return; }
+  if (!res.ok && res.status !== 404) {
+    appendSystem('Could not delete the conversation (HTTP ' + res.status + ').');
+    return;
+  }
+  sessionsCache = sessionsCache.filter(function (s) { return s.id !== id; });
+  if (id === currentSessionId) {
+    currentSessionId = null;
+    if (sessionsCache.length) { await selectSession(sessionsCache[0].id); }
+    else { await newSession(); }
+  } else {
+    renderSessionList();
+  }
+}
+
+function closeSidebarMobile() {
+  if (sidebarEl) sidebarEl.classList.remove('open');
+  if (sidebarScrim) sidebarScrim.classList.remove('show');
+}
+function toggleSidebar() {
+  if (!sidebarEl) return;
+  const open = sidebarEl.classList.toggle('open');
+  if (sidebarScrim) sidebarScrim.classList.toggle('show', open);
+}
+
+function showWelcome() {
+  appendMessage('assistant',
+    'Hi! This chat is protected by the PII Firewall. Anything you type is scanned for ' +
+    'personal data locally and tokenized before it leaves the sovereign boundary. ' +
+    'Try including a name, email address, or Turkish ID number to see the firewall respond — ' +
+    'or attach a document (📎) to have it rasterized, scanned, and redacted in-zone.');
+}
+
+/* -----------------------------------------------------------------------
+   Delete-on-close (data minimization). Default ON: the current conversation is
+   deleted when the tab is closed / left. A per-user preference toggle can switch
+   to "keep history". Only a boolean preference is stored client-side; the
+   conversation itself lives only in PostgreSQL.
+   ---------------------------------------------------------------------*/
+function loadDeleteOnClosePref() {
+  try {
+    const raw = localStorage.getItem(DELETE_ON_CLOSE_KEY);
+    deleteOnClose = (raw === null) ? true : (raw === '1');   // default ON (privacy)
+  } catch (e) { deleteOnClose = true; }
+}
+function persistDeleteOnClosePref() {
+  try { localStorage.setItem(DELETE_ON_CLOSE_KEY, deleteOnClose ? '1' : '0'); } catch (e) { /* ignore */ }
+}
+function applyDeleteOnCloseUI() {
+  if (deleteOnCloseEl) deleteOnCloseEl.checked = deleteOnClose;
+  if (deleteOnCloseHint) {
+    deleteOnCloseHint.textContent = deleteOnClose
+      ? 'This conversation is deleted when you close or leave the tab.'
+      : 'History is kept — conversations persist until you delete them.';
+  }
+}
+
+// Best-effort delete of the current session as the tab goes away. Uses the Beacon
+// API (a POST that survives unload; the Beacon API cannot issue DELETE), falling
+// back to fetch(keepalive). Guarded so it fires at most once, only when the toggle
+// is on, and never during an in-app navigation.
+function beaconDeleteCurrentSession() {
+  if (unloadBeaconSent || !deleteOnClose || suppressUnloadDelete || !currentSessionId) return;
+  unloadBeaconSent = true;
+  const url = API_BASE + '/sessions/' + encodeURIComponent(currentSessionId) + '/delete';
+  try {
+    if (navigator.sendBeacon && navigator.sendBeacon(url, '')) return;
+  } catch (e) { /* fall through to fetch */ }
+  try {
+    fetch(url, { method: 'POST', credentials: 'same-origin', keepalive: true });
+  } catch (e) { /* nothing more we can do during unload */ }
+}
+
+/* -----------------------------------------------------------------------
+   Init
+   ---------------------------------------------------------------------*/
+async function bootstrapSessions() {
+  await refreshSessions();
+  const wanted = hashSession();
+  if (wanted && sessionsCache.some(function (s) { return s.id === wanted; })) {
+    currentSessionId = wanted;
+    renderSessionList();
+    await loadMessages(wanted);
+  } else if (sessionsCache.length) {
+    currentSessionId = sessionsCache[0].id;   // newest first
+    setHashSession(currentSessionId);
+    renderSessionList();
+    await loadMessages(currentSessionId);
+  } else {
+    await newSession();                        // first visit: start one
+  }
+  inputEl.focus();
+}
+
+function init() {
+  // The server says whether this user is in the admin group; /admin answers 403
+  // otherwise, so the link is hidden rather than leading to a refusal.
+  if (CFG.isAdmin === false) {
+    const adminLink = document.getElementById('adminNavLink');
+    if (adminLink) adminLink.style.display = 'none';
+  }
+  if (CFG.user) {
+    userChip.textContent = CFG.user;
+    userChip.title = CFG.user;
+  }
+  loadDeleteOnClosePref();
+  applyDeleteOnCloseUI();
+  bootstrapSessions();
+}
+
+// ---- Wire up events ----------------------------------------------------
+composerEl.addEventListener('submit', function (e) { e.preventDefault(); handleSend(); });
+inputEl.addEventListener('input', autoGrow);
+inputEl.addEventListener('keydown', function (e) {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend(); }
+});
+attachBtn.addEventListener('click', function () { if (!sending) fileInput.click(); });
+fileInput.addEventListener('change', onFileChosen);
+attachmentRemove.addEventListener('click', clearAttachment);
+newSessionBtn.addEventListener('click', function () { newSession(); });
+if (sidebarToggle) sidebarToggle.addEventListener('click', toggleSidebar);
+if (sidebarScrim) sidebarScrim.addEventListener('click', closeSidebarMobile);
+window.addEventListener('hashchange', function () {
+  const id = hashSession();
+  if (id && id !== currentSessionId && sessionsCache.some(function (s) { return s.id === id; })) {
+    selectSession(id);
+  }
+});
+document.getElementById('logoutBtn').addEventListener('click', logout);
+document.getElementById('reloadBtn').addEventListener('click', function () { window.location.reload(); });
+
+// Privacy toggle: "delete history on close" (default ON).
+if (deleteOnCloseEl) {
+  deleteOnCloseEl.addEventListener('change', function () {
+    deleteOnClose = deleteOnCloseEl.checked;
+    persistDeleteOnClosePref();
+    applyDeleteOnCloseUI();
+  });
+}
+
+// Don't treat an IN-APP navigation as "closing": clicking a same-origin link
+// (Chat / Admin / Architecture) suppresses the close-delete so switching views
+// keeps the conversation. A real tab close, external navigation, or hard reload
+// is NOT suppressed and still deletes (the privacy default).
+document.addEventListener('click', function (e) {
+  const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+  if (!a || (a.target && a.target !== '_self')) return;
+  try {
+    if (new URL(a.href, window.location.href).origin === window.location.origin) {
+      suppressUnloadDelete = true;
+    }
+  } catch (err) {
+    if ((a.getAttribute('href') || '').charAt(0) === '/') suppressUnloadDelete = true;
+  }
+}, true);
+
+// Fire the close-delete when the page really goes away (pagehide). beforeunload is
+// not used: it also fires when the page stays (a cancelled leave, a download), and the
+// page would then go on with a conversation the server no longer has. pagehide with event.persisted means
+// the page is being stashed in the bfcache (it may be restored), so skip it there;
+// pageshow resets the guards for a restored page.
+window.addEventListener('pagehide', function (e) {
+  if (e && e.persisted) return;
+  beaconDeleteCurrentSession();
+});
+window.addEventListener('pageshow', function () {
+  unloadBeaconSent = false;
+  suppressUnloadDelete = false;
+});
+
+init();
+</script>
+</body>
+</html>

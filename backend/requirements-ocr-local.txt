@@ -1,0 +1,16 @@
+# PII Firewall - in-process OCR engines for unit tests and local development ONLY
+# (OCR_MODE=local, see backend/redactor/redact.py: default_ocr_engine). Production
+# OCR runs on the PII-Detection host (scripts/pii-detect/ocr-requirements.txt) and
+# scripts/deploy.py never installs this file on the Backend.
+#
+# torch/torchvision from the PyTorch CPU index, not PyPI (whose linux wheels bundle a
+# CUDA runtime):
+#   pip install --index-url https://download.pytorch.org/whl/cpu torch==2.14.0 torchvision==0.29.0
+#   pip install -r backend/requirements.txt -r backend/requirements-ocr-local.txt
+torch==2.14.0
+torchvision==0.29.0           # required by easyocr (its detection/recognition nets)
+easyocr==1.7.2                # ~100 MB of weights, fetched to ~/.EasyOCR on first use
+# PaddleOCR is the default local engine (12/12 vs EasyOCR's 11/12 on the benchmark
+# page); EasyOCR is its fallback. Same pins as scripts/pii-detect/ocr-requirements.txt.
+paddleocr==3.7.0
+paddlepaddle==3.2.2

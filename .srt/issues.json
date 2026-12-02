@@ -1,0 +1,49 @@
+[
+  {
+    "source": "Checkov",
+    "path": "infra/pii-firewall-stack.yaml",
+    "line": 2406,
+    "issue": "Ensure the ELBv2 (Application/Network) has access logging enabled",
+    "check_id": "CKV_AWS_91",
+    "priority": "INFO",
+    "fix": "Enable Application/Network Load Balancer access logging by adding 'LoadBalancerAttributes' with 'Key: access_logs.s3.enabled', 'Value: true' and 'Key: access_logs.s3.bucket' with S3 bucket name in AWS::ElasticLoadBalancingV2::LoadBalancer resource for comprehensive traffic monitoring.",
+    "status": "suppressed",
+    "stack": "infra-pii-firewall-stack",
+    "resourceType": "ElasticLoadBalancingV2 LoadBalancer",
+    "resourceName": "ApplicationLoadBalancer",
+    "isCustomResource": false,
+    "firstDetectedAt": "2026-11-02T18:55:49.461Z",
+    "assessmentCount": 1,
+    "suppressionReason": "By design: ALB access logs are off. An ALB delivers access logs only to an S3 bucket in the Region, and each entry holds the client IP address and the request path, so the log bucket would hold request metadata outside the Local Zone."
+  },
+  {
+    "source": "security-matrix",
+    "path": "infra/pii-firewall-stack.yaml",
+    "resourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+    "resourceName": "ApplicationLoadBalancer",
+    "issue": "Load balancer does not have access logs enabled",
+    "fix": "Set access_logs.s3.enabled to true in LoadBalancerAttributes and specify access_logs.s3.bucket",
+    "priority": "HIGH",
+    "check_id": "ELB-002",
+    "status": "suppressed",
+    "isCustomResource": false,
+    "firstDetectedAt": "2026-11-02T18:55:49.462Z",
+    "assessmentCount": 1,
+    "suppressionReason": "By design: ALB access logs are off. An ALB delivers access logs only to an S3 bucket in the Region, and each entry holds the client IP address and the request path, so the log bucket would hold request metadata outside the Local Zone."
+  },
+  {
+    "source": "security-matrix",
+    "path": "infra/pii-firewall-stack.yaml",
+    "resourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+    "resourceName": "ApplicationLoadBalancer",
+    "issue": "Load balancer does not use multiple AZs or Cross-Zone Load Balancing is not enabled",
+    "fix": "Configure load balancer to use at least 2 subnets in different Availability Zones",
+    "priority": "HIGH",
+    "check_id": "ELB-004",
+    "status": "suppressed",
+    "isCustomResource": false,
+    "firstDetectedAt": "2026-11-02T18:55:49.462Z",
+    "assessmentCount": 1,
+    "suppressionReason": "By design: one ALB subnet. The Istanbul Local Zone has one zone, and an ALB cannot mix a Local Zone subnet with a Region Availability Zone subnet."
+  }
+]

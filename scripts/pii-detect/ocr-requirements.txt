@@ -1,0 +1,16 @@
+# PII Firewall - OCR service on the PII-Detection host (backend/ocr_service.py).
+# Installed into its own venv (/opt/pii-detect/ocr-venv) by scripts/pii-detect/ocr-setup.sh,
+# separate from the GLiNER venv so paddle's and torch's dependency pins never meet.
+#
+# The engine and its settings are backend/redactor/redact.py: paddleocr_engine /
+# paddleocr_reader. CPU build only: the paddlepaddle wheel on PyPI is the CPU one.
+# Weights (PP-OCRv6 detection + recognition) are fetched once into
+# /opt/pii-detect/ocr-cache and reused.
+paddleocr==3.7.0
+# oneDNN is enabled (OCR_ENABLE_MKLDNN=1); it is supported with paddlepaddle 3.2.2,
+# which this service pins. With oneDNN on, a page takes about 3 s on the c7i.2xlarge
+# (measured) and the words match the oneDNN-off output. ocr-setup.sh checks the
+# installed version against this pin.
+paddlepaddle==3.2.2
+# Decodes the page image the Backend sends. Same pin as backend/requirements.txt.
+pillow==13.0.0

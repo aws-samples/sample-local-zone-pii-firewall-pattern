@@ -1,0 +1,995 @@
+<!--
+ Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+ SPDX-License-Identifier: MIT-0
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="referrer" content="strict-origin-when-cross-origin" />
+<title>PII Firewall — Architecture</title>
+
+<!-- ======================================================================
+     ARCHITECTURE UI  (Istanbul Bridge Pattern)
+
+     A read-only, interactive diagram of the full AWS architecture. Served by
+     the backend at GET /architecture and reached ONLY through the public ALB
+     (same-origin, gated by the ALB Cognito session) — identical serving model
+     to chat_ui.html / admin_ui.html. Runtime config (signed-in user, logout
+     URL) is injected server-side into the #pf-config element below (same
+     placeholder substitution as the chat UI). No API calls are made from this
+     page; it is purely informational, so it is available to any signed-in user
+     (not admin-gated).
+
+     INTERACTIVITY
+       • Click any component node → a detail drawer with its role, tech, ports
+         and source files.
+       • Click a lifecycle step (or ▶ Play) → the request path lights up across
+         the diagram, step by step.
+
+     XSS: all drawer/step content is inserted via textContent / createElement
+     (never innerHTML), mirroring the rest of the codebase.
+     ====================================================================== -->
+<script id="pf-config" type="application/json">__PIIFW_CONFIG_JSON__</script>
+
+<style>
+  :root {
+    /* Palette shared with chat_ui.html / admin_ui.html so the surfaces match. */
+    --bg: #0e0f13;
+    --surface: #171922;
+    --surface-2: #1e212d;
+    --surface-3: #262a38;
+    --border: #2b2f3d;
+    --border-strong: #3a4055;
+    --text: #e7e9ee;
+    --muted: #9aa3b2;
+    --faint: #6b7280;
+    --accent: #6d7cff;
+    --accent-strong: #5865f2;
+
+    --danger-bg: rgba(244, 63, 94, 0.12);
+    --danger-border: rgba(244, 63, 94, 0.45);
+    --danger-text: #fda4af;
+    --danger-solid: #f43f5e;
+
+    --warn-bg: rgba(245, 158, 11, 0.12);
+    --warn-border: rgba(245, 158, 11, 0.40);
+    --warn-text: #fcd34d;
+    --warn-solid: #f59e0b;
+
+    --ok-bg: rgba(34, 197, 94, 0.12);
+    --ok-border: rgba(34, 197, 94, 0.40);
+    --ok-text: #86efac;
+    --ok-solid: #22c55e;
+
+    --info-bg: rgba(109, 124, 255, 0.14);
+    --info-border: rgba(109, 124, 255, 0.45);
+
+    /* Zone accents */
+    --lz: #2dd4bf;                       /* Local Zone (control zone) — teal */
+    --lz-bg: rgba(45, 212, 191, 0.06);
+    --lz-border: rgba(45, 212, 191, 0.42);
+    --rg: #f59e0b;                       /* Region (Bedrock) — amber */
+    --rg-bg: rgba(245, 158, 11, 0.055);
+    --rg-border: rgba(245, 158, 11, 0.42);
+    --pub: #38bdf8;                      /* public subnet — sky */
+    --prv: #a78bfa;                      /* private subnet — violet */
+
+    --radius: 14px;
+    --radius-sm: 9px;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 14.5px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    min-height: 100dvh;
+  }
+  a { color: var(--accent); }
+
+  /* ---------- Header ---------- */
+  header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 18px; border-bottom: 1px solid var(--border);
+    background: linear-gradient(180deg, var(--surface) 0%, rgba(23,25,34,0.9) 100%);
+    position: sticky; top: 0; z-index: 30;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .brand .logo {
+    width: 30px; height: 30px; border-radius: 8px;
+    display: grid; place-items: center;
+    background: linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%);
+    font-size: 17px; flex: 0 0 auto;
+  }
+  .brand .titles { min-width: 0; }
+  .brand h1 { font-size: 15px; margin: 0; font-weight: 600; letter-spacing: 0.2px; }
+  .brand .sub { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .spacer { flex: 1 1 auto; }
+  .user-chip {
+    font-size: 12.5px; color: var(--muted);
+    max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .btn {
+    appearance: none; border: 1px solid var(--border); background: var(--surface-2);
+    color: var(--text); border-radius: var(--radius-sm); padding: 7px 12px; font-size: 13px;
+    cursor: pointer; font-family: inherit; transition: background .15s, border-color .15s, opacity .15s;
+    white-space: nowrap;
+  }
+  .btn:hover { background: var(--surface-3); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .btn-ghost { background: transparent; }
+  .btn-primary { background: linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%); border: none; color: #fff; }
+  .btn-sm { padding: 5px 10px; font-size: 12.5px; }
+
+  /* ---------- Unified top navigation (Chat · Admin · Architecture) ----------
+     Same markup + styling is shared verbatim by chat_ui.html, admin_ui.html and
+     architecture_ui.html so the three surfaces feel like one product. The active
+     tab (the current page) is highlighted; every tab is a same-origin link. */
+  .top-nav { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
+  .top-nav a {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 7px 13px; border-radius: 9px; line-height: 1;
+    font-size: 13.5px; font-weight: 500; text-decoration: none;
+    color: var(--muted); border: 1px solid transparent; white-space: nowrap;
+    transition: background .15s, color .15s, border-color .15s;
+  }
+  .top-nav a:hover { background: var(--surface-2); color: var(--text); }
+  .top-nav a.active {
+    background: rgba(109, 124, 255, 0.14);
+    color: var(--text);
+    border-color: rgba(109, 124, 255, 0.45);
+  }
+  .top-nav a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .top-nav .nav-ico { font-size: 15px; line-height: 1; }
+  @media (max-width: 680px) {
+    .brand .sub { display: none; }
+    .user-chip { display: none; }
+    .top-nav a { padding: 7px 10px; }
+    .top-nav .nav-label { display: none; }
+  }
+
+  /* ---------- Page layout ---------- */
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 22px 22px 64px; }
+  .page-head { margin: 4px 0 18px; }
+  .page-head h2 { margin: 0 0 5px; font-size: 22px; font-weight: 650; }
+  .page-head p { margin: 0; color: var(--muted); font-size: 14px; max-width: 820px; }
+
+  /* ---------- Controls / legend ---------- */
+  .controls {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    padding: 12px 14px; margin-bottom: 18px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+  }
+  .controls .grow { flex: 1 1 auto; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); }
+  .legend .li { display: inline-flex; align-items: center; gap: 6px; }
+  .legend .sw { width: 12px; height: 12px; border-radius: 4px; border: 1px solid var(--border-strong); }
+  .hint { font-size: 12px; color: var(--faint); }
+
+  /* ---------- Facts strip ---------- */
+  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 22px; }
+  .fact { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; }
+  .fact .f-lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
+  .fact .f-val { font-size: 15px; font-weight: 650; margin-top: 3px; }
+  .fact .f-val small { font-weight: 500; color: var(--muted); font-size: 12px; }
+
+  /* ---------- Diagram / zones ---------- */
+  .diagram { display: flex; flex-direction: column; align-items: stretch; }
+  .zone { border-radius: 16px; padding: 16px 16px 18px; position: relative; }
+  .zone-lz { border: 1.5px dashed var(--lz-border); background: var(--lz-bg); }
+  .zone-rg { border: 1.5px dashed var(--rg-border); background: var(--rg-bg); }
+  .zone-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+  .zone-title { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 15px; }
+  .zone-title .dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; }
+  .zone-lz .zone-title .dot { background: var(--lz); box-shadow: 0 0 10px var(--lz); }
+  .zone-rg .zone-title .dot { background: var(--rg); box-shadow: 0 0 10px var(--rg); }
+  .zone-region-tag {
+    font-family: var(--mono); font-size: 11.5px; color: var(--muted);
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px;
+  }
+  .zone-banner {
+    font-size: 11.5px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase;
+    padding: 6px 11px; border-radius: 8px; margin-bottom: 14px; display: inline-flex; align-items: center; gap: 8px;
+  }
+  .zone-lz .zone-banner { color: var(--lz); background: rgba(45,212,191,0.1); border: 1px solid var(--lz-border); }
+  .zone-rg .zone-banner { color: var(--warn-text); background: var(--warn-bg); border: 1px solid var(--rg-border); }
+
+  /* Subnet bands */
+  .subnet { border: 1px solid var(--border); border-radius: 12px; padding: 13px; background: rgba(255,255,255,0.015); }
+  .subnet + .subnet { margin-top: 14px; }
+  .subnet-label {
+    display: flex; align-items: center; gap: 8px; margin-bottom: 12px;
+    font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted);
+  }
+  .subnet-label .tag { width: 9px; height: 9px; border-radius: 3px; flex: 0 0 auto; }
+  .subnet-public .tag { background: var(--pub); }
+  .subnet-private .tag { background: var(--prv); }
+  .subnet-label .cpu { margin-left: auto; text-transform: none; letter-spacing: 0; color: var(--faint); font-size: 11px; }
+
+  /* Inline flow row (public subnet) */
+  .flow-row { display: flex; align-items: stretch; gap: 8px; flex-wrap: wrap; }
+  .flow-row .node { flex: 1 1 180px; }
+  .flow-arrow { display: grid; place-items: center; color: var(--faint); font-size: 20px; flex: 0 0 auto; padding: 0 2px; }
+
+  /* Node grid (private + region) */
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+  .span-all { grid-column: 1 / -1; }
+  @media (max-width: 900px) { .grid, .grid-2 { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 600px) { .grid, .grid-2, .flow-row { grid-template-columns: 1fr; } .flow-arrow { transform: rotate(90deg); } }
+
+  /* Node card */
+  .node {
+    position: relative; text-align: left; cursor: pointer; width: 100%;
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px;
+    padding: 12px 13px; color: var(--text); font-family: inherit;
+    display: flex; flex-direction: column; gap: 5px;
+    transition: transform .12s ease, border-color .15s, box-shadow .15s, background .15s, opacity .15s;
+  }
+  .node:hover { border-color: var(--accent); transform: translateY(-2px); background: var(--surface-3); }
+  .node:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .node .n-top { display: flex; align-items: center; gap: 9px; }
+  .node .n-ico {
+    width: 30px; height: 30px; border-radius: 8px; flex: 0 0 auto; display: grid; place-items: center;
+    font-size: 17px; background: var(--surface); border: 1px solid var(--border);
+  }
+  .node .n-title { font-weight: 650; font-size: 13.5px; line-height: 1.2; }
+  .node .n-sub { color: var(--muted); font-size: 11.5px; line-height: 1.35; }
+  .node .n-more { position: absolute; top: 10px; right: 11px; color: var(--faint); font-size: 12px; opacity: 0; transition: opacity .15s; }
+  .node:hover .n-more { opacity: 1; }
+
+  /* highlight + dim states driven by the lifecycle stepper */
+  .node.hl {
+    border-color: var(--accent); background: var(--surface-3);
+    box-shadow: 0 0 0 2px rgba(109,124,255,.4), 0 10px 26px rgba(0,0,0,.35);
+    animation: nodePulse 1.6s ease-in-out infinite;
+  }
+  .node.pinned { border-color: var(--accent-strong); box-shadow: 0 0 0 2px rgba(88,101,242,.5); }
+  .flow-mode .node:not(.hl) { opacity: .32; }
+  @keyframes nodePulse {
+    0%, 100% { box-shadow: 0 0 0 2px rgba(109,124,255,.4), 0 10px 26px rgba(0,0,0,.35); }
+    50% { box-shadow: 0 0 0 4px rgba(109,124,255,.22), 0 10px 26px rgba(0,0,0,.35); }
+  }
+
+  /* zone connector */
+  .zconn { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 6px 0; }
+  .zconn .line { width: 2px; height: 16px; background: linear-gradient(var(--lz), var(--rg)); }
+  .zconn .lbl {
+    font-size: 12px; color: var(--text); text-align: center; max-width: 640px;
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 6px 14px;
+  }
+  .zconn .lbl b { color: var(--ok-text); }
+
+  /* ---------- Lifecycle stepper ---------- */
+  .section { margin-top: 30px; }
+  .section h3 { font-size: 17px; margin: 0 0 4px; font-weight: 650; }
+  .section .s-sub { color: var(--muted); font-size: 13px; margin: 0 0 14px; }
+  .steps { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .step {
+    appearance: none; cursor: pointer; font-family: inherit; text-align: left;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    padding: 9px 12px; color: var(--text); display: flex; align-items: center; gap: 9px;
+    transition: background .15s, border-color .15s, transform .1s;
+  }
+  .step:hover { background: var(--surface-2); border-color: var(--border-strong); }
+  .step:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .step .s-num {
+    flex: 0 0 auto; min-width: 34px; height: 22px; padding: 0 7px; border-radius: 6px;
+    display: grid; place-items: center; font-size: 11.5px; font-weight: 700; font-family: var(--mono);
+    background: var(--surface-3); color: var(--muted); border: 1px solid var(--border);
+  }
+  .step .s-name { font-size: 12.5px; font-weight: 550; }
+  .step.active { border-color: var(--accent); background: var(--info-bg); }
+  .step.active .s-num { background: var(--accent-strong); color: #fff; border-color: transparent; }
+
+  .step-desc {
+    background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--accent);
+    border-radius: 10px; padding: 13px 15px; min-height: 60px;
+  }
+  .step-desc .sd-title { font-weight: 650; font-size: 14px; margin-bottom: 4px; display: flex; align-items: center; gap: 9px; }
+  .step-desc .sd-title .b { font-family: var(--mono); font-size: 11.5px; color: var(--accent); background: var(--info-bg); border: 1px solid var(--info-border); border-radius: 6px; padding: 1px 7px; }
+  .step-desc .sd-body { color: var(--text); opacity: .9; font-size: 13.5px; }
+  .step-desc.idle { border-left-color: var(--border); }
+  .step-desc.idle .sd-body { color: var(--muted); opacity: 1; }
+
+  /* ---------- Three-layer defense ---------- */
+  .layers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  @media (max-width: 820px) { .layers { grid-template-columns: 1fr; } }
+  .layer { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 15px; }
+  .layer .l-head { display: flex; align-items: center; gap: 9px; margin-bottom: 8px; }
+  .layer .l-badge { font-size: 11px; font-weight: 700; letter-spacing: .4px; padding: 2px 9px; border-radius: 999px; }
+  .layer.l1 .l-badge { background: var(--info-bg); border: 1px solid var(--info-border); color: var(--accent); }
+  .layer.l2 .l-badge { background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn-text); }
+  .layer.l3 .l-badge { background: var(--danger-bg); border: 1px solid var(--danger-border); color: var(--danger-text); }
+  .layer .l-title { font-weight: 650; font-size: 14px; }
+  .layer .l-loc { font-size: 12px; color: var(--muted); }
+  .layer .l-body { font-size: 13px; color: var(--text); opacity: .9; margin-top: 4px; }
+  .failclosed {
+    margin-top: 12px; display: flex; gap: 9px; align-items: flex-start; font-size: 13px;
+    background: var(--danger-bg); border: 1px solid var(--danger-border); border-radius: 10px; padding: 11px 13px;
+  }
+  .failclosed .fc-body { color: var(--text); }
+
+  /* ---------- Detail drawer ---------- */
+  .drawer-backdrop { position: fixed; inset: 0; background: rgba(6,7,10,0.55); opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 45; }
+  .drawer-backdrop.show { opacity: 1; pointer-events: auto; }
+  .drawer {
+    position: fixed; top: 0; right: 0; height: 100dvh; width: 420px; max-width: 92vw; z-index: 50;
+    background: var(--surface); border-left: 1px solid var(--border-strong);
+    transform: translateX(102%); transition: transform .24s ease; display: flex; flex-direction: column;
+  }
+  .drawer.open { transform: translateX(0); }
+  .drawer-head { display: flex; align-items: flex-start; gap: 12px; padding: 16px 18px; border-bottom: 1px solid var(--border); }
+  .drawer-head .d-ico { width: 40px; height: 40px; border-radius: 10px; flex: 0 0 auto; display: grid; place-items: center; font-size: 21px; background: var(--surface-2); border: 1px solid var(--border); }
+  .drawer-head .d-title { font-size: 16px; font-weight: 650; }
+  .drawer-head .d-sub { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+  .drawer-head .x { margin-left: auto; background: transparent; border: none; color: var(--muted); font-size: 24px; cursor: pointer; line-height: 1; padding: 0 2px; }
+  .drawer-head .x:hover { color: var(--text); }
+  .drawer-body { overflow-y: auto; padding: 16px 18px 28px; }
+  .d-zone { display: inline-flex; align-items: center; gap: 7px; font-size: 11.5px; font-weight: 600; padding: 3px 10px; border-radius: 999px; margin-bottom: 12px; }
+  .d-zone .dot { width: 8px; height: 8px; border-radius: 50%; }
+  .d-zone.z-public  { background: rgba(56,189,248,.12);  border: 1px solid rgba(56,189,248,.4);  color: #7dd3fc; }
+  .d-zone.z-private { background: rgba(167,139,250,.12); border: 1px solid rgba(167,139,250,.4); color: #c4b5fd; }
+  .d-zone.z-region  { background: var(--warn-bg); border: 1px solid var(--rg-border); color: var(--warn-text); }
+  .d-zone.z-edge    { background: var(--surface-3); border: 1px solid var(--border-strong); color: var(--muted); }
+  .d-desc { font-size: 13.5px; color: var(--text); opacity: .92; margin-bottom: 16px; }
+  .d-group { margin-bottom: 16px; }
+  .d-group h4 { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); margin: 0 0 7px; }
+  .d-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .d-chip { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--text); }
+  .d-chip.mono { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+  .d-files { display: flex; flex-direction: column; gap: 5px; }
+  .d-file { font-family: var(--mono); font-size: 12px; color: var(--muted); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; overflow-wrap: anywhere; }
+
+  /* Scrollbars */
+  .drawer-body::-webkit-scrollbar { width: 10px; }
+  .drawer-body::-webkit-scrollbar-thumb { background: var(--surface-3); border-radius: 8px; border: 3px solid var(--surface); }
+
+  /* ---------- Session gate overlay (same behavior as chat/admin) ---------- */
+  #gate { position: fixed; inset: 0; z-index: 80; display: none; place-items: center;
+    background: radial-gradient(1200px 600px at 50% -10%, #1a1e2b 0%, var(--bg) 60%); padding: 24px; }
+  #gate.show { display: grid; }
+  .gate-card { width: 100%; max-width: 420px; text-align: center; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 18px; padding: 34px 28px; }
+  .gate-card .logo-lg { width: 56px; height: 56px; border-radius: 14px; margin: 0 auto 16px; display: grid; place-items: center; font-size: 28px;
+    background: linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%); }
+  .gate-card h2 { margin: 0 0 6px; font-size: 20px; }
+  .gate-card p { margin: 0 0 20px; color: var(--muted); font-size: 14px; }
+</style>
+</head>
+<body>
+
+  <header>
+    <div class="brand">
+      <div class="logo" aria-hidden="true">🛡️</div>
+      <div class="titles">
+        <h1>PII Firewall</h1>
+        <div class="sub">Istanbul Bridge · system architecture</div>
+      </div>
+    </div>
+    <nav class="top-nav" aria-label="Primary">
+      <a href="/" title="Chat"><span class="nav-ico" aria-hidden="true">💬</span><span class="nav-label">Chat</span></a>
+      <a href="/admin" title="Admin"><span class="nav-ico" aria-hidden="true">🛠️</span><span class="nav-label">Admin</span></a>
+      <a href="/architecture" class="active" aria-current="page" title="Architecture"><span class="nav-ico" aria-hidden="true">🗺️</span><span class="nav-label">Architecture</span></a>
+      <a href="/use-cases" title="Use Cases"><span class="nav-ico" aria-hidden="true">🧩</span><span class="nav-label">Use Cases</span></a>
+    </nav>
+    <div class="spacer"></div>
+    <span class="user-chip" id="userChip"></span>
+    <button class="btn btn-ghost" id="logoutBtn" title="Sign out">Log out</button>
+  </header>
+
+  <div class="wrap">
+    <div class="page-head">
+      <h2>Istanbul Bridge Pattern — Architecture</h2>
+      <p>An AWS Local Zone acts as a <strong>PII Firewall</strong>: sensitive data is detected, tokenized and redacted in-zone, and only PII-free payloads cross to Amazon Bedrock in the parent region. Click any component for details, or step through the request lifecycle to watch the data flow light up.</p>
+    </div>
+
+    <!-- At-a-glance facts -->
+    <div class="facts" id="facts"></div>
+
+    <!-- Controls -->
+    <div class="controls">
+      <button class="btn btn-primary btn-sm" id="playBtn" title="Animate the request lifecycle">▶ Play data flow</button>
+      <button class="btn btn-sm" id="resetBtn" title="Clear the highlighted path">Reset</button>
+      <div class="grow"></div>
+      <div class="legend">
+        <span class="li"><span class="sw" style="background:var(--lz-bg);border-color:var(--lz-border)"></span> Local Zone (control zone)</span>
+        <span class="li"><span class="sw" style="background:var(--rg-bg);border-color:var(--rg-border)"></span> Region (Bedrock)</span>
+        <span class="li"><span class="sw" style="background:var(--pub)"></span> Public subnet</span>
+        <span class="li"><span class="sw" style="background:var(--prv)"></span> Private subnet</span>
+      </div>
+    </div>
+
+    <!-- ================= DIAGRAM ================= -->
+    <div class="diagram" id="diagram">
+      <div id="arch-diagram-box" style="text-align:center; margin-bottom:24px; padding:16px; background:var(--surface-2,#1e212d); border-radius:12px; border:1px solid var(--border,#2d3748); display:none;">
+        <img id="arch-diagram" src="" alt="PII Firewall AWS Architecture" style="max-width:100%; height:auto; border-radius:8px;" />
+        <p style="margin-top:12px; font-size:13px; color:var(--muted,#9aa3b2);">Full AWS architecture diagram — PII Firewall Local Zone pattern</p>
+      </div>
+
+      <!-- Client -->
+      <div class="grid-2" style="margin-bottom:6px;">
+        <button class="node" data-node="client" type="button">
+          <span class="n-more" aria-hidden="true">details ›</span>
+          <div class="n-top"><span class="n-ico" aria-hidden="true">👤</span><span class="n-title">Client</span></div>
+          <div class="n-sub">Chatbot · API · Browser — reaches the system only through the public ALB over HTTPS.</div>
+        </button>
+        <div class="node" style="cursor:default;background:transparent;border-style:dashed;">
+          <div class="n-top"><span class="n-ico" aria-hidden="true">🔒</span><span class="n-title">No direct instance access</span></div>
+          <div class="n-sub">No EC2 instance has any inbound path from the internet. The ALB is the sole ingress and enforces Cognito auth.</div>
+        </div>
+      </div>
+
+      <div class="zconn"><div class="line"></div></div>
+
+      <!-- ===== LOCAL ZONE ===== -->
+      <section class="zone zone-lz" aria-label="AWS Local Zone, Istanbul">
+        <div class="zone-head">
+          <div class="zone-title"><span class="dot" aria-hidden="true"></span> AWS Local Zone — Istanbul</div>
+          <span class="zone-region-tag">eu-central-1-ist-1a</span>
+        </div>
+        <div class="zone-banner">🔏 Control zone: PII &amp; keys never leave Türkiye</div>
+
+        <!-- Public subnet -->
+        <div class="subnet subnet-public">
+          <div class="subnet-label"><span class="tag" aria-hidden="true"></span> Public subnet</div>
+          <div class="flow-row">
+            <button class="node" data-node="route53" type="button">
+              <span class="n-more" aria-hidden="true">›</span>
+              <div class="n-top"><span class="n-ico" aria-hidden="true">🌐</span><span class="n-title">Route 53</span></div>
+              <div class="n-sub">Public DNS + private hosted zones</div>
+            </button>
+            <div class="flow-arrow" aria-hidden="true">→</div>
+            <button class="node" data-node="igw" type="button">
+              <span class="n-more" aria-hidden="true">›</span>
+              <div class="n-top"><span class="n-ico" aria-hidden="true">🚪</span><span class="n-title">Internet Gateway</span></div>
+              <div class="n-sub">Public ingress (+ NAT instance for egress)</div>
+            </button>
+            <div class="flow-arrow" aria-hidden="true">→</div>
+            <button class="node" data-node="alb" type="button">
+              <span class="n-more" aria-hidden="true">›</span>
+              <div class="n-top"><span class="n-ico" aria-hidden="true">⚖️</span><span class="n-title">Application Load Balancer</span></div>
+              <div class="n-sub">TLS termination · forwards to the Backend</div>
+            </button>
+            <div class="flow-arrow" aria-hidden="true">→</div>
+            <button class="node" data-node="cognito" type="button">
+              <span class="n-more" aria-hidden="true">›</span>
+              <div class="n-top"><span class="n-ico" aria-hidden="true">🔑</span><span class="n-title">Identity provider</span></div>
+              <div class="n-sub">Amazon Cognito or Keycloak · OIDC</div>
+            </button>
+          </div>
+        </div>
+
+        <!-- Private subnet -->
+        <div class="subnet subnet-private">
+          <div class="subnet-label"><span class="tag" aria-hidden="true"></span> Private subnet <span class="cpu">CPU only · no public IP · encrypted EBS</span></div>
+          <div class="grid">
+            <button class="node" data-node="backend" type="button">
+              <span class="n-more" aria-hidden="true">details ›</span>
+              <div class="n-top"><span class="n-ico" aria-hidden="true">🧠</span><span class="n-title">Backend Orchestrator</span></div>
+              <div class="n-sub">FastAPI · detect → tokenize → infer → re-hydrate · serves the UIs</div>
+            </button>
+            <button class="node" data-node="piidetect" type="button">
+              <span class="n-more" aria-hidden="true">details ›</span>
+              <div class="n-top"><span class="n-ico" aria-hidden="true">🔎</span><span class="n-title">PII Detection</span></div>
+              <div class="n-sub">GLiNER + PaddleOCR (text) · picture finding + Gemma 4 E2B (pictures) · Auth MW</div>
+            </button>
+            <button class="node" data-node="vault" type="button">
+              <span class="n-more" aria-hidden="true">details ›</span>
+              <div class="n-top"><span class="n-ico" aria-hidden="true">🔐</span><span class="n-title">PII Vault</span></div>
+              <div class="n-sub">HashiCorp Vault · HMAC token map · de-identification key</div>
+            </button>
+
+            <button class="node" data-node="litellm" type="button">
+              <span class="n-more" aria-hidden="true">details ›</span>
+              <div class="n-top"><span class="n-ico" aria-hidden="true">🔀</span><span class="n-title">Model client</span></div>
+              <div class="n-sub">OpenAI-compatible calls to the VL host · optional LiteLLM proxy</div>
+            </button>
+            <button class="node" data-node="rulesdb" type="button">
+              <span class="n-more" aria-hidden="true">details ›</span>
+              <div class="n-top"><span class="n-ico" aria-hidden="true">🗄️</span><span class="n-title">Rules / Vector DB</span></div>
+              <div class="n-sub">PostgreSQL · detection policy · audit log · pgvector</div>
+            </button>
+            <button class="node" data-node="s3" type="button">
+              <span class="n-more" aria-hidden="true">details ›</span>
+              <div class="n-top"><span class="n-ico" aria-hidden="true">🪣</span><span class="n-title">S3 Documents</span></div>
+              <div class="n-sub">Originals + redacted · S3 Express One Zone · IAM-only access</div>
+            </button>
+
+            <button class="node" data-node="dbcreds" type="button">
+              <span class="n-more" aria-hidden="true">details ›</span>
+              <div class="n-top"><span class="n-ico" aria-hidden="true">🗝️</span><span class="n-title">DB credentials</span></div>
+              <div class="n-sub">Vault database secrets engine · TLS · scram-sha-256</div>
+            </button>
+            <button class="node" data-node="s3gw" type="button">
+              <span class="n-more" aria-hidden="true">details ›</span>
+              <div class="n-top"><span class="n-ico" aria-hidden="true">🔌</span><span class="n-title">S3 Gateway Endpoint</span></div>
+              <div class="n-sub">Private S3 and S3 Express route</div>
+            </button>
+            <button class="node" data-node="ebs" type="button">
+              <span class="n-more" aria-hidden="true">details ›</span>
+              <div class="n-top"><span class="n-ico" aria-hidden="true">💽</span><span class="n-title">EBS gp3 (encrypted)</span></div>
+              <div class="n-sub">LUKS2/dm-crypt on EBS-encrypted gp3 · keys in Vault</div>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Connector: PII-free payload only -->
+      <div class="zconn">
+        <div class="line"></div>
+        <div class="lbl">⬇ <b>PII-FREE tokenized payload only</b> · AWS backbone (~15–25 ms RTT) · PrivateLink · zero internet egress</div>
+        <div class="line"></div>
+      </div>
+
+      <!-- ===== REGION ===== -->
+      <section class="zone zone-rg" aria-label="AWS Region, Frankfurt">
+        <div class="zone-head">
+          <div class="zone-title"><span class="dot" aria-hidden="true"></span> AWS Region — Frankfurt</div>
+          <span class="zone-region-tag">eu-central-1</span>
+        </div>
+        <div class="zone-banner">🌉 Only dependency = Bedrock API (PII-free only)</div>
+
+        <div class="grid">
+          <button class="node" data-node="bedrockvpce" type="button">
+            <span class="n-more" aria-hidden="true">details ›</span>
+            <div class="n-top"><span class="n-ico" aria-hidden="true">🛰️</span><span class="n-title">Bedrock VPC Endpoint</span></div>
+            <div class="n-sub">PrivateLink interface endpoint · only egress path</div>
+          </button>
+          <button class="node" data-node="bedrock" type="button">
+            <span class="n-more" aria-hidden="true">details ›</span>
+            <div class="n-top"><span class="n-ico" aria-hidden="true">✨</span><span class="n-title">Amazon Bedrock</span></div>
+            <div class="n-sub">Claude Haiku 4.5 / Nova · tokenized input only</div>
+          </button>
+          <button class="node" data-node="guardrail" type="button">
+            <span class="n-more" aria-hidden="true">details ›</span>
+            <div class="n-top"><span class="n-ico" aria-hidden="true">🛡️</span><span class="n-title">Bedrock Guardrails</span></div>
+            <div class="n-sub">Layer 2 · PII + PROMPT_ATTACK + Turkish regex · fail-closed</div>
+          </button>
+        </div>
+        <div class="node span-all" style="cursor:default;margin-top:12px;background:transparent;border-style:dashed;">
+          <div class="n-top"><span class="n-ico" aria-hidden="true">🔗</span><span class="n-title">Doc ↔ User map: keyed by token</span></div>
+          <div class="n-sub">The regional side only ever sees HMAC-token-keyed data — never real PII. Re-hydration happens back in the Local Zone.</div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ================= REQUEST LIFECYCLE ================= -->
+    <div class="section">
+      <h3>Request lifecycle</h3>
+      <p class="s-sub">Click a step to light up the components it touches (▶ Play walks through all of them). The full round-trip is <em>detect → tokenize → send → infer → re-hydrate</em>.</p>
+      <div class="steps" id="steps"></div>
+      <div class="step-desc idle" id="stepDesc">
+        <div class="sd-title" id="stepTitle">Select a step</div>
+        <div class="sd-body" id="stepBody">Choose a lifecycle step above, or press ▶ Play, to trace the request path across the diagram.</div>
+      </div>
+    </div>
+
+    <!-- ================= THREE-LAYER DEFENSE ================= -->
+    <div class="section">
+      <h3>Three-layer defense</h3>
+      <p class="s-sub">PII is caught at three independent layers. If <strong>any</strong> layer detects PII, the entire request fails closed and the admin is notified — and that signal feeds back to improve Layer 1. Uploads go through Layers 1, 2 and 3 for their text and Layers 1 and 3 for their page images; only the tokenized text and the redacted renditions reach the Region. While an upload runs, the chat shows its stage and percentage as a progress bar.</p>
+      <div class="layers">
+        <div class="layer l1">
+          <div class="l-head"><span class="l-badge">LAYER 1</span><span class="l-title">Local detection</span></div>
+          <div class="l-loc">Local Zone · multimodal (text + images)</div>
+          <div class="l-body">GLiNER and PaddleOCR find text PII; pictures are found without a model and each is classified by Gemma 4 E2B; the tokenizer replaces text PII with HMAC tokens and redactions are burned into document images before anything leaves the boundary. An address token also covers the city, state and ZIP code or the Turkish postcode, district and province right after it; dates of birth and patient IDs are found from their field labels.</div>
+        </div>
+        <div class="layer l2">
+          <div class="l-head"><span class="l-badge">LAYER 2</span><span class="l-title">Bedrock Guardrails</span></div>
+          <div class="l-loc">Region · text only</div>
+          <div class="l-body">A sensitive-information filter scans the tokenized text of every chat message and every upload for any PII that slipped past Layer 1. The Backend runs it with ApplyGuardrail on the text sent to the model and on the reply, two guardrail calls per model call. A finding that lies entirely inside a token minted for that request is not counted, because the token is the de-identified value; any other finding, a content filter or an error blocks the request or fails the upload and notifies the admin. It does not read page images.</div>
+        </div>
+        <div class="layer l3">
+          <div class="l-head"><span class="l-badge">LAYER 3</span><span class="l-title">Model system prompt</span></div>
+          <div class="l-loc">Region · everything the model sees</div>
+          <div class="l-body">A mandatory policy forces the frontier model to scan all input (text + images) and refuse with the <code>PII_DETECTED</code> sentinel if it still sees raw PII. Every upload's tokenized text and every redacted page image are checked this way before the upload is published. The prompt's table of what each token type means is generated from the policy list; an admin-defined term adds its description once an admin accepts it (suggested by Gemma 4 E2B in the Local Zone, never by Bedrock).</div>
+        </div>
+      </div>
+      <div class="failclosed">
+        <span aria-hidden="true">⛔</span>
+        <span class="fc-body"><strong>Fail-closed &amp; self-improving.</strong> Any Layer 2/3 catch means Layer 1 missed something: the event is logged to the audit trail, the admin is alerted, and the pattern is fed back so the same PII is caught locally next time.</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Component detail drawer -->
+  <div class="drawer-backdrop" id="drawerBackdrop"></div>
+  <aside class="drawer" id="drawer" role="dialog" aria-modal="false" aria-labelledby="drawerTitle" aria-hidden="true">
+    <div class="drawer-head">
+      <div class="d-ico" id="drawerIco" aria-hidden="true">🛡️</div>
+      <div style="min-width:0;">
+        <div class="d-title" id="drawerTitle">Component</div>
+        <div class="d-sub" id="drawerSub"></div>
+      </div>
+      <button class="x" id="drawerClose" aria-label="Close details">×</button>
+    </div>
+    <div class="drawer-body" id="drawerBody"></div>
+  </aside>
+
+  <!-- Session-expired overlay (same behavior as chat/admin) -->
+  <div id="gate" role="dialog" aria-modal="true">
+    <div class="gate-card">
+      <div class="logo-lg" aria-hidden="true">🛡️</div>
+      <h2>Session expired</h2>
+      <p>Your secure session has ended. Reload the page to sign in again.</p>
+      <button class="btn btn-primary" id="reloadBtn" style="width:100%">Reload &amp; sign in</button>
+    </div>
+  </div>
+
+  <noscript><p style="padding:24px;text-align:center;">This architecture view is interactive and requires JavaScript. See the project README and the diagram in <code>docs/pii-firewall-architecture.png</code>.</p></noscript>
+
+<script>
+"use strict";
+/* =======================================================================
+   PII Firewall — Architecture view.
+
+   Same-origin, served through the ALB Cognito session (like chat_ui.html).
+   This page makes NO API calls; it only reads the server-injected #pf-config
+   for the signed-in user + logout URL. All dynamic text is written with
+   textContent / createElement (never innerHTML) to keep it XSS-safe.
+   =======================================================================*/
+
+// ---- Server-injected runtime config -----------------------------------
+const CFG = (function () {
+  try { return JSON.parse(document.getElementById('pf-config').textContent || '{}'); }
+  catch (e) { return {}; }
+})();
+const LOGOUT_URL = CFG.logoutUrl || '';
+
+// ---- Architecture diagram image ----------------------------------------
+// The PNG is served SAME-ORIGIN by the backend at /architecture-diagram.png (it
+// ships in the app tarball as static/architecture_diagram.png), so the URL is a
+// fixed relative path and needs no injected origin. The figure is revealed only
+// after the image loads, so an absent asset leaves no empty image frame.
+(function () {
+  const box = document.getElementById('arch-diagram-box');
+  const img = document.getElementById('arch-diagram');
+  if (!box || !img) return;
+  img.addEventListener('load', function () { box.style.display = ''; });
+  img.src = '/architecture-diagram.png';
+})();
+
+// ---- Tiny DOM helper (textContent only) --------------------------------
+function el(tag, opts) {
+  const node = document.createElement(tag);
+  const o = opts || {};
+  for (const k in o) {
+    if (!Object.prototype.hasOwnProperty.call(o, k)) continue;
+    if (k === 'class') node.className = o[k];
+    else if (k === 'text') node.textContent = o[k];
+    else node.setAttribute(k, o[k]);
+  }
+  for (let i = 2; i < arguments.length; i++) {
+    const c = arguments[i];
+    if (c == null || c === false) continue;
+    node.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+  }
+  return node;
+}
+const $ = function (id) { return document.getElementById(id); };
+function clear(n) { while (n.firstChild) n.removeChild(n.firstChild); }
+
+// ---- At-a-glance facts -------------------------------------------------
+const FACTS = [
+  { lbl: 'Sovereign zone', val: 'eu-central-1-ist-1a', sub: 'Istanbul Local Zone' },
+  { lbl: 'Regional dependency', val: 'Amazon Bedrock', sub: 'eu-central-1 · PII-free only' },
+  { lbl: 'Compute posture', val: 'CPU-only', sub: 'no GPU · no KMS dependency' },
+  { lbl: 'Est. run cost', val: '~$1,590', sub: 'per month' },
+  { lbl: 'Sole ingress', val: 'ALB + Cognito', sub: 'no instance is internet-facing' }
+];
+function renderFacts() {
+  const wrap = $('facts');
+  FACTS.forEach(function (f) {
+    wrap.appendChild(
+      el('div', { class: 'fact' },
+        el('div', { class: 'f-lbl', text: f.lbl }),
+        el('div', { class: 'f-val', text: f.val },
+          f.sub ? el('small', { text: '  ' + f.sub }) : null)
+      )
+    );
+  });
+}
+
+// ---- Component metadata (drives the detail drawer) ---------------------
+// zone: edge | public | private | region  (styles the pill in the drawer)
+const NODE_INFO = {
+  client: {
+    ico: '👤', title: 'Client', sub: 'Chatbot · API · Browser', zone: 'edge', category: 'Consumer',
+    desc: 'The authenticated end user or calling application. It only ever reaches the system through the public ALB over HTTPS — no EC2 instance is reachable from the internet.',
+    tech: ['HTTPS / TLS', 'Cognito hosted-UI login'], ports: [], files: ['backend/orchestrator/chat_ui.html']
+  },
+  route53: {
+    ico: '🌐', title: 'Route 53', sub: 'Public DNS', zone: 'public', category: 'Networking',
+    desc: 'Resolves the public hostname to the ALB. Private hosted zones also resolve the Bedrock interface-endpoint DNS transparently across the whole VPC, so the private path "just works".',
+    tech: ['DNS', 'Private hosted zones'], ports: ['UDP/TCP 53'], files: []
+  },
+  igw: {
+    ico: '🚪', title: 'Internet Gateway', sub: 'Public ingress', zone: 'public', category: 'Networking',
+    desc: 'Gives the Local Zone public subnet its route to the internet for the ALB. Local Zones have no NAT Gateway, so a NAT instance in the public subnet gives the private instances outbound 443 for SSM, package and model pulls. Bedrock traffic does not use it: it goes through the Bedrock interface endpoint.',
+    tech: ['Internet Gateway', 'NAT instance'], ports: [], files: ['infra/pii-firewall-stack.yaml']
+  },
+  alb: {
+    ico: '⚖️', title: 'Application Load Balancer', sub: 'TLS termination', zone: 'public', category: 'Ingress / auth edge',
+    desc: 'The sole ingress. Terminates TLS and forwards to the Backend on :8000. Local Zone ALBs do not support the authenticate-cognito action, so the Backend\u2019s app-layer OIDC middleware (Cognito or Keycloak) redirects any request without a valid session to the login page; where the ALB action is available it runs too and adds the signed x-amzn-oidc-data identity header the backend verifies.',
+    tech: ['authenticate-cognito', 'x-amzn-oidc-data (ES256)', 'internet-facing'], ports: ['443 in', '8000 → backend'], files: ['infra/pii-firewall-stack.yaml']
+  },
+  cognito: {
+    ico: '🔑', title: 'Identity provider', sub: 'Amazon Cognito or Keycloak', zone: 'public', category: 'Identity',
+    desc: 'A deploy-time choice: an Amazon Cognito user pool (default) or a self-managed Keycloak in the Local Zone behind the ALB under /auth. It backs the app-layer OIDC middleware: admin-created users only, 12+ char passwords, and an admin group that gates the /admin console. The same IdP issues the system\u2019s INTERNAL credentials: a resource server named pii-firewall declares one scope per internal hop (inference, vault), and a dedicated machine-to-machine client exchanges its secret for a short-lived access token through the OAuth client_credentials grant. The Backend holds the only long-lived credential, and every receiver verifies tokens against the IdP\u2019s public JWKS.',
+    tech: ['Cognito User Pool or Keycloak', 'OIDC authorization-code flow', 'RS256 JWT', 'admin group claim', 'client_credentials M2M (scopes: inference, vault)'], ports: [], files: ['infra/pii-firewall-stack.yaml', 'backend/orchestrator/oidc_config.py', 'backend/orchestrator/cognito_m2m.py', 'scripts/keycloak/keycloak-setup.sh']
+  },
+  backend: {
+    ico: '🧠', title: 'Backend Orchestrator', sub: 'FastAPI · c7i.large · :8000', zone: 'private', category: 'Compute — Layer 1',
+    desc: 'The heart of the Istanbul Bridge. Runs the detect → tokenize → infer → re-hydrate lifecycle and serves the Chat, Admin and Architecture UIs same-origin. Enforces app-layer OIDC auth (Cognito or Keycloak) and the admin-group check on the control plane.',
+    tech: ['FastAPI / uvicorn', 'Bedrock client', 'HMAC tokenizer', 'boto3'], ports: ['8000'], files: ['backend/orchestrator/app.py', 'backend/orchestrator/tokenizer.py', 'backend/orchestrator/bedrock_client.py']
+  },
+  litellm: {
+    ico: '🔀', title: 'Model client', sub: 'OpenAI-compatible calls to the VL host', zone: 'private', category: 'Compute — Layer 1',
+    desc: 'The orchestrator\u2019s client for Gemma 4 E2B on the VL host (vLLM, CPU backend): it classifies each candidate picture with Gemma 4 E2B, and runs the optional safety check, the /chat second opinion and the low-confidence text span check with the same model. Both models on the VL host are public, so no Hugging Face token is used. Validated IDs, pattern matches and Block-default types are never sent to a model. Calls go straight to the VL host\u2019s auth middleware with an M2M token, image first, with thinking off. A co-located LiteLLM proxy (127.0.0.1:4000) is an optional alternative with aliases for the same models. Without a vision model, a page that needs it fails as unverifiable.',
+    tech: ['OpenAI-compatible /v1', 'enable_thinking: false', 'optional LiteLLM'], ports: ['8000 (VL host auth MW)'], files: ['backend/orchestrator/litellm_client.py', 'backend/litellm_config.yaml']
+  },
+  piidetect: {
+    ico: '🔎', title: 'PII Detection', sub: 'GLiNER + PaddleOCR (c7i.2xlarge) · Gemma 4 E2B + nomic-embed-text on vLLM CPU (VL host, m7i.4xlarge)', zone: 'private', category: 'Compute — Layer 1',
+    desc: 'Three-tier detection. Tier 1: GLiNER for real-time chat text (ONNX when it matches PyTorch on a fixed sample set at deploy time, else PyTorch). Tier 2: PaddleOCR, on the same PII-Detection host, extracts document text with exact word bounding boxes, which GLiNER then scans (OCR takes about 3 s per page on the c7i.2xlarge, measured). Tier 3: visual PII per picture. The pictures on a page are found without a model (embedded-image placements on a PDF page, image processing on a raster page), and Gemma 4 E2B on vLLM (CPU backend, CPU-only VL host) classifies each one as FACE, SIGNATURE, STAMP or PHI with one question; a labelled picture is redacted whole. Measured on a synthetic test set with the deployed configuration (BF16 on vLLM, image budget 140): 100% of faces, 98% of signatures and 100% of stamps covered. An optional admin safety check shows each redacted page to the same model before it is published. Semantic rules are embedded with nomic-embed-text; their variations (Improve) are generated by the vision model in the Local Zone, never by Bedrock, and a variation in which Layer 1 finds PII is dropped. A Turkish regex layer supplements the ML models for TC Kimlik, +90 phones, IBAN TR and Vergi Kimlik.',
+    tech: ['GLiNER (ONNX or PyTorch)', 'PaddleOCR (PII-Detection host)', 'OpenCV picture finding', 'Gemma 4 E2B (vLLM, CPU)', 'Turkish regex'], ports: ['8001 GLiNER, 8002 OCR (behind auth MW :8000)', 'VL host: 8001 Gemma 4 E2B, 8003 embeddings (vLLM, behind auth MW :8000)'], files: ['backend/orchestrator/gliner_detector.py', 'backend/ocr_service.py', 'backend/redactor/picture_candidates.py', 'backend/redactor/visual_pii.py', 'backend/auth_middleware.py']
+  },
+  vault: {
+    ico: '🔐', title: 'PII Vault', sub: 'HashiCorp Vault · HMAC token map', zone: 'private', category: 'Tokenization — Layer 1',
+    desc: 'HashiCorp Vault (Raft integrated storage, TLS on :8200, UI off, file audit) stores each session\u2019s token \u2192 real-value mapping (kv/pii-firewall/tokens/<session>/), the HMAC key (read by the Backend at startup, memory only) and the LUKS keys. The Backend logs in with its M2M token (JWT auth, scope pii-firewall/vault) and also reads its short-lived PostgreSQL credentials here; /chat writes a turn\u2019s mappings before calling Bedrock and refuses the turn if it cannot. Unsealed on the host from a root-only key; the root token is revoked after configuration. Tokens are deterministic (same input \u2192 same token). The HMAC key never leaves the Local Zone.',
+    tech: ['HashiCorp Vault (Raft)', 'JWT auth (M2M token)', 'KV v2', 'database secrets engine', 'Deterministic HMAC'], ports: ['8200', '8443 (Keycloak)'], files: ['scripts/vault/vault-setup.sh', 'backend/orchestrator/vault_client.py', 'backend/orchestrator/token_vault.py', 'backend/orchestrator/tokenizer.py']
+  },
+  rulesdb: {
+    ico: '🗄️', title: 'Rules / Vector DB', sub: 'PostgreSQL · policy + audit + pgvector', zone: 'private', category: 'Policy & audit',
+    desc: 'PostgreSQL backing the Rules DB (per-entity detection policy the Admin console edits), the PII-safe audit_log (types/offsets/score — never raw values), and the semantic vector store. Read/written by the orchestrator and the Admin dashboard.',
+    tech: ['PostgreSQL', 'pgvector', 'rules + audit_log'], ports: ['5432 (TLS, Vault-issued credentials)'], files: ['backend/rulesdb/client.py', 'backend/vectordb/client.py']
+  },
+  dbcreds: {
+    ico: '🗝️', title: 'DB credentials', sub: 'Vault database secrets engine', zone: 'private', category: 'Database auth',
+    desc: 'The Backend holds no database password. After its Vault JWT login it reads database/creds/piifw-app: Vault creates a PostgreSQL login role (default TTL 1 h, max 24 h) that runs as the pii_firewall group role; when the lease ends, Vault ends that role\u2019s open sessions and drops it. The Backend connects to PostgreSQL on the Vault host\u2019s private IP with sslmode=verify-full and the deploy CA, re-reads the credential before the lease runs out, and revokes it on shutdown. pg_hba.conf allows only TLS with scram-sha-256, from the Backend\u2019s IP for the app and from 127.0.0.1 for Vault\u2019s own role; the security group admits 5432 from the Backend only.',
+    tech: ['Vault database secrets engine', 'TLS (verify-full)', 'scram-sha-256', 'hostssl only'], ports: ['5432 (from the Backend only)'], files: ['backend/db_connection.py', 'scripts/vault/vault-setup.sh', 'scripts/deploy.py']
+  },
+  s3: {
+    ico: '🪣', title: 'S3 Documents', sub: 'Originals + redacted · in the Local Zone', zone: 'private', category: 'Storage',
+    desc: 'Stores uploaded originals (PII-bearing) and their redacted renditions in an S3 Express One Zone directory bucket in the Local Zone, so both stay in-zone. S3 Express authorizes object I/O with a CreateSession token, so access is controlled in IAM: only the Backend role may create a session on this bucket. Server-side encryption with SSE-S3.',
+    tech: ['S3 Express One Zone (SingleLocalZone)', 'SSE-S3', 'IAM-only access'], ports: [], files: ['infra/pii-firewall-stack.yaml', 'backend/orchestrator/app.py']
+  },
+  s3gw: {
+    ico: '🔌', title: 'S3 Gateway Endpoints', sub: 'Private S3 route', zone: 'private', category: 'Networking',
+    desc: 'Gateway VPC endpoints for S3 and S3 Express, so in-VPC requests to the documents and artifacts buckets stay on the AWS backbone.',
+    tech: ['Gateway VPC Endpoint'], ports: [], files: ['infra/pii-firewall-stack.yaml']
+  },
+  ebs: {
+    ico: '💽', title: 'EBS gp3 (encrypted)', sub: 'LUKS/dm-crypt · no KMS', zone: 'private', category: 'Storage / crypto',
+    desc: 'All instance volumes are gp3 with EBS encryption on. The data volumes \u2014 the Backend\u2019s /var/lib/pii-firewall and the Vault host\u2019s PostgreSQL data \u2014 add OS-level LUKS2/dm-crypt with keys held in Vault and piped into cryptsetup at boot; if Vault is unreachable the volume stays locked and the service does not start. Vault\u2019s own Raft data relies on Vault\u2019s barrier encryption; inference hosts hold model weights only.',
+    tech: ['EBS gp3 (encrypted)', 'LUKS2/dm-crypt', 'keys in Vault'], ports: [], files: ['infra/pii-firewall-stack.yaml', 'scripts/luks/luks-volume.sh']
+  },
+  bedrockvpce: {
+    ico: '🛰️', title: 'Bedrock VPC Endpoint', sub: 'PrivateLink interface endpoint', zone: 'region', category: 'Private egress',
+    desc: 'The only egress path to Bedrock. Interface-endpoint ENIs live in a parent-region subnet (VPC endpoints cannot be created in Local Zone subnets); private DNS resolves transparently. IAM aws:SourceVpce conditions pin the Backend\u2019s Bedrock permissions to this endpoint (stack parameter EnforceBedrockSourceVpce).',
+    tech: ['PrivateLink', 'Interface endpoint', 'Private DNS'], ports: ['443'], files: ['infra/pii-firewall-stack.yaml']
+  },
+  bedrock: {
+    ico: '✨', title: 'Amazon Bedrock', sub: 'Claude Opus 4.8 (default) / Nova', zone: 'region', category: 'Managed inference',
+    desc: 'Frontier-model inference. Receives ONLY tokenized, PII-free payloads. EU cross-region inference profiles route the request within the EU. The doc ↔ user map on this side is keyed purely by HMAC token — never real PII.',
+    tech: ['Claude Opus 4.8 (default)', 'Amazon Nova', 'EU inference profile'], ports: ['443 (via PrivateLink)'], files: ['backend/orchestrator/bedrock_client.py']
+  },
+  guardrail: {
+    ico: '🛡️', title: 'Bedrock Guardrails', sub: 'Layer 2 · fail-closed', zone: 'region', category: 'Defense — Layer 2',
+    desc: 'A sensitive-information filter on the (already tokenized) text: PII entities → BLOCK, PROMPT_ATTACK at HIGH, plus custom Turkish regex (TC Kimlik No, +90 phone). The Backend calls ApplyGuardrail on the model input and on the reply; the model call itself carries no guardrail. Catches raw PII that slipped past tokenization; a finding inside a token minted for the request is not counted, and any other hit fails the whole request closed and notifies the admin.',
+    tech: ['PII entities → BLOCK', 'PROMPT_ATTACK', 'Turkish regex'], ports: [], files: ['infra/pii-firewall-stack.yaml', 'backend/orchestrator/bedrock_client.py']
+  }
+};
+
+// ---- Detail drawer -----------------------------------------------------
+const drawer = $('drawer');
+const backdrop = $('drawerBackdrop');
+let pinnedNode = null;
+
+function openDrawer(id) {
+  const info = NODE_INFO[id];
+  if (!info || !info.title) return;
+
+  $('drawerIco').textContent = info.ico || '🔷';
+  $('drawerTitle').textContent = info.title;
+  $('drawerSub').textContent = info.sub || '';
+
+  const body = $('drawerBody');
+  clear(body);
+
+  const zoneLabel = { edge: 'Client edge', public: 'Public subnet', private: 'Private subnet', region: 'Parent region' };
+  const zonePill = el('span', { class: 'd-zone z-' + info.zone },
+    el('span', { class: 'dot', 'aria-hidden': 'true' }),
+    (zoneLabel[info.zone] || info.zone) + (info.category ? ' · ' + info.category : ''));
+  body.appendChild(zonePill);
+
+  body.appendChild(el('div', { class: 'd-desc', text: info.desc || '' }));
+
+  if (info.tech && info.tech.length) {
+    const g = el('div', { class: 'd-group' }, el('h4', { text: 'Technology' }));
+    const chips = el('div', { class: 'd-chips' });
+    info.tech.forEach(function (t) { chips.appendChild(el('span', { class: 'd-chip', text: t })); });
+    g.appendChild(chips); body.appendChild(g);
+  }
+  if (info.ports && info.ports.length) {
+    const g = el('div', { class: 'd-group' }, el('h4', { text: 'Ports' }));
+    const chips = el('div', { class: 'd-chips' });
+    info.ports.forEach(function (p) { chips.appendChild(el('span', { class: 'd-chip mono', text: p })); });
+    g.appendChild(chips); body.appendChild(g);
+  }
+  if (info.files && info.files.length) {
+    const g = el('div', { class: 'd-group' }, el('h4', { text: 'Source' }));
+    const list = el('div', { class: 'd-files' });
+    info.files.forEach(function (f) { list.appendChild(el('div', { class: 'd-file', text: f })); });
+    g.appendChild(list); body.appendChild(g);
+  }
+
+  drawer.classList.add('open');
+  drawer.setAttribute('aria-hidden', 'false');
+  backdrop.classList.add('show');
+
+  // Pin the opened node visually.
+  if (pinnedNode) pinnedNode.classList.remove('pinned');
+  pinnedNode = document.querySelector('.node[data-node="' + id + '"]');
+  if (pinnedNode) pinnedNode.classList.add('pinned');
+}
+
+function closeDrawer() {
+  drawer.classList.remove('open');
+  drawer.setAttribute('aria-hidden', 'true');
+  backdrop.classList.remove('show');
+  if (pinnedNode) { pinnedNode.classList.remove('pinned'); pinnedNode = null; }
+}
+
+// ---- Lifecycle stepper -------------------------------------------------
+// Each step maps to the components it touches (by data-node id). Numbers
+// reference the 12-step request lifecycle rendered by this view.
+const STEPS = [
+  { n: '1–4', title: 'Ingress & authentication', nodes: ['client', 'route53', 'igw', 'alb', 'cognito'],
+    body: 'The client connects via Route 53 to the ALB in the public subnet. The ALB terminates TLS and forwards to the Backend, whose OIDC middleware redirects unauthenticated requests to the identity provider\u2019s login page (Cognito or Keycloak).' },
+  { n: '5', title: 'Store original', nodes: ['backend', 's3gw', 's3'],
+    body: 'Uploaded documents are written to the S3 Express One Zone bucket, which keeps uploaded documents (originals and redacted renditions) in the Local Zone. Customers are responsible for their own compliance under the AWS shared responsibility model and should confirm their requirements with their legal team.' },
+  { n: '6', title: 'PII detection (three tiers)', nodes: ['backend', 'litellm', 'piidetect'],
+    body: 'Chat text hits GLiNER in real time; documents are rasterized, PaddleOCR extracts text with word-level boxes for GLiNER, and the pictures on each page are found without a model and classified one by one by Gemma 4 E2B on vLLM (CPU backend); a labelled picture is redacted whole. A Turkish regex layer supplements the ML models. Every model host is reached through the inference auth middleware with an M2M token.' },
+  { n: '7', title: 'HMAC tokenization', nodes: ['backend', 'vault'],
+    body: 'Detected entities are replaced with deterministic HMAC tokens (e.g. "Ali Yılmaz" → <PII:NAME:7f2a9c1de4b8…>, a 64-character code shortened here). The PII Vault stores the bidirectional mapping; the HMAC key never leaves the Local Zone.' },
+  { n: '8', title: 'Context & caching', nodes: ['backend', 'dbcreds', 'rulesdb'],
+    body: 'A cache stores detection spans and tokenized Bedrock responses; the Rules/Settings DB holds the configurable detection policy and the audit trail. PostgreSQL is reached over TLS with short-lived credentials from Vault.' },
+  { n: '9', title: 'PII-free payload exits via PrivateLink', nodes: ['backend', 'bedrockvpce'],
+    body: 'Only post-Layer-1 content crosses to Frankfurt over the AWS backbone (~15–25 ms RTT) via the Bedrock interface endpoint: tokenized chat text, and for an upload its tokenized text and its redacted page renditions. Zero internet egress — enforced by route tables, security-group references and IAM sourceVpce conditions.' },
+  { n: '10', title: 'Bedrock inference + Layers 2 & 3', nodes: ['bedrockvpce', 'guardrail', 'bedrock'],
+    body: 'Guardrails (Layer 2) scan the tokenized text sent to the model and the reply with ApplyGuardrail, and fail closed on any PII outside this request\u2019s tokens or any prompt attack. The frontier model (Layer 3) runs under a mandatory system prompt forcing a multimodal PII scan; if it still sees raw PII it refuses with the PII_DETECTED sentinel. An upload is published only when every text chunk and every redacted page image is answered CLEAN; a block fails the job, writes an audit row and a review item, then alerts the admin.' },
+  { n: '11', title: 'Re-hydration', nodes: ['bedrock', 'backend', 'vault'],
+    body: 'If all layers pass, the token-bearing response returns and the orchestrator queries the Vault to reverse tokens back to real values — entirely inside the Local Zone.' },
+  { n: '12', title: 'Final response to client', nodes: ['backend', 'alb', 'client'],
+    body: 'The re-hydrated, natural-language response is returned to the authenticated client via the ALB. The user sees real names and numbers, unaware of the tokenization round-trip.' }
+];
+
+const diagram = $('diagram');
+let playTimer = null;
+let activeStep = -1;
+
+function clearHighlights() {
+  const nodes = diagram.querySelectorAll('.node');
+  for (let i = 0; i < nodes.length; i++) nodes[i].classList.remove('hl');
+  diagram.classList.remove('flow-mode');
+}
+
+function applyStep(idx, opts) {
+  const step = STEPS[idx];
+  if (!step) return;
+  activeStep = idx;
+
+  // Highlight nodes for this step.
+  clearHighlights();
+  diagram.classList.add('flow-mode');
+  step.nodes.forEach(function (id) {
+    const n = diagram.querySelector('.node[data-node="' + id + '"]');
+    if (n) n.classList.add('hl');
+  });
+
+  // Update the step buttons + description.
+  const btns = document.querySelectorAll('.step');
+  for (let i = 0; i < btns.length; i++) btns[i].classList.toggle('active', i === idx);
+
+  const desc = $('stepDesc');
+  desc.classList.remove('idle');
+  clear($('stepTitle'));
+  $('stepTitle').appendChild(el('span', { class: 'b', text: 'Step ' + step.n }));
+  $('stepTitle').appendChild(document.createTextNode(' ' + step.title));
+  $('stepBody').textContent = step.body;
+
+  // Scroll the first highlighted node into view (only on manual clicks).
+  if (opts && opts.scroll) {
+    const first = diagram.querySelector('.node.hl');
+    if (first && first.scrollIntoView) first.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+}
+
+function renderSteps() {
+  const wrap = $('steps');
+  STEPS.forEach(function (s, i) {
+    const btn = el('button', { class: 'step', type: 'button', 'aria-label': 'Step ' + s.n + ': ' + s.title },
+      el('span', { class: 's-num', text: s.n }),
+      el('span', { class: 's-name', text: s.title }));
+    btn.addEventListener('click', function () { stopPlay(); applyStep(i, { scroll: true }); });
+    wrap.appendChild(btn);
+  });
+}
+
+function stopPlay() {
+  if (playTimer) { clearInterval(playTimer); playTimer = null; }
+  $('playBtn').textContent = '▶ Play data flow';
+}
+
+function startPlay() {
+  stopPlay();
+  applyStep(0);
+  $('playBtn').textContent = '⏸ Pause';
+  playTimer = setInterval(function () {
+    const next = activeStep + 1;
+    if (next >= STEPS.length) { stopPlay(); return; }
+    applyStep(next);
+  }, 2200);
+}
+
+function resetFlow() {
+  stopPlay();
+  clearHighlights();
+  activeStep = -1;
+  const btns = document.querySelectorAll('.step');
+  for (let i = 0; i < btns.length; i++) btns[i].classList.remove('active');
+  const desc = $('stepDesc');
+  desc.classList.add('idle');
+  $('stepTitle').textContent = 'Select a step';
+  $('stepBody').textContent = 'Choose a lifecycle step above, or press ▶ Play, to trace the request path across the diagram.';
+}
+
+// ---- Logout (same behavior as chat/admin): navigate to the same-origin ------
+// backend route GET /logout, which expires the ALB session cookies server-side
+// and 302-redirects to the Cognito hosted-UI logout (routed via the ALB
+// LogoutListenerRule -- a plain forward with no authenticate-cognito).
+function logout() {
+  window.location.href = '/logout';   // same-origin: expires ALB cookies, then Cognito logout
+}
+
+// ---- Wire up + init ----------------------------------------------------
+function init() {
+  if (CFG.user) { $('userChip').textContent = CFG.user; $('userChip').title = CFG.user; }
+
+  renderFacts();
+  renderSteps();
+
+  // Node clicks → detail drawer.
+  const nodes = document.querySelectorAll('.node[data-node]');
+  for (let i = 0; i < nodes.length; i++) {
+    nodes[i].addEventListener('click', function () { openDrawer(this.getAttribute('data-node')); });
+  }
+
+  // Drawer close affordances.
+  $('drawerClose').addEventListener('click', closeDrawer);
+  backdrop.addEventListener('click', closeDrawer);
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeDrawer(); });
+
+  // Flow controls.
+  $('playBtn').addEventListener('click', function () { if (playTimer) stopPlay(); else startPlay(); });
+  $('resetBtn').addEventListener('click', resetFlow);
+
+  // Logout.
+  $('logoutBtn').addEventListener('click', logout);
+  $('reloadBtn').addEventListener('click', function () { window.location.reload(); });
+}
+
+init();
+</script>
+</body>
+</html>

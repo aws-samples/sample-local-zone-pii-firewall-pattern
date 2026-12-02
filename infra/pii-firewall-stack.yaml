@@ -1,0 +1,2877 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: MIT-0
+
+AWSTemplateFormatVersion: '2010-09-09'
+
+Description: >-
+  PII Firewall Prototype - "Istanbul Bridge Pattern". Provisions a private compute
+  tier (Backend Orchestrator, PII Detection, Vault+Keycloak) inside the Istanbul
+  Local Zone, an ALB in the same Local Zone as the public entry point, an S3
+  directory bucket co-located with the compute, a PrivateLink
+  interface endpoint for Amazon Bedrock in the parent Region AZ, and a Bedrock
+  Guardrail (PII BLOCK + PROMPT_ATTACK + Turkish PII regex). Redaction happens in
+  the Local Zone; only tokenized text crosses to Bedrock in the Region.
+
+# ---------------------------------------------------------------------------
+# THIS TEMPLATE TARGETS A LOCAL ZONE ONLY
+#
+# The Istanbul Bridge Pattern is a Local Zone pattern: compute and data sit in
+# eu-central-1-ist-1a so document bytes stay in Türkiye. There is deliberately no
+# switch for deploying the same stack into an ordinary Availability Zone - four
+# things here are shaped by Local Zone limits and would each need a different
+# resource in a Region, which is a second architecture rather than a flag:
+#
+#   1. Outbound internet is a NAT *instance*. NAT gateway support is per-Local-Zone
+#      and Istanbul does not have it
+#      (https://docs.aws.amazon.com/local-zones/latest/ug/local-zones-connectivity-nat.html).
+#      It also cannot be a cheap burstable host: the zone offers only the c7i / m7i /
+#      r7i families, so c7i.large is the floor. See NatInstanceType.
+#
+#   2. Interface VPC endpoints live in a subnet in the PARENT Region AZ, because
+#      "you cannot create VPC endpoints inside Local Zone subnets"
+#      (https://docs.aws.amazon.com/local-zones/latest/ug/how-local-zones-work.html).
+#      This costs nothing architecturally: Bedrock is Regional either way, and the
+#      data crossing to it has already been redacted in the Local Zone, which is the
+#      entire point of the pattern.
+#
+#   3. The ALB is single-subnet. Elastic Load Balancing refuses to mix zone types
+#      ("you can't enable both an Availability Zone and a Local Zone"), the
+#      two-subnet minimum is an Availability Zone rule, and this Local Zone has one
+#      zone - so one subnet is both the floor and the ceiling.
+#
+#   4. User authentication is enforced in the APPLICATION, not on the listener. A
+#      Local Zone ALB rejects the action outright ("The action type
+#      'authenticate-cognito' is not valid with this Local Zone Application Load
+#      Balancer"), so the listener is a plain L7 forwarder and the gate is the
+#      OIDC middleware in backend/orchestrator/app.py, which also completes the
+#      login. It fails closed, but it is our code rather than managed
+#      infrastructure - treat COGNITO_USER_POOL_ID / COGNITO_CLIENT_ID /
+#      COGNITO_DOMAIN (and the client secret the Backend fetches at startup with
+#      cognito-idp:DescribeUserPoolClient) as load-bearing config, or in keycloak
+#      mode (IdentityProvider=keycloak) the OIDC_* settings scripts/deploy.py writes.
+#
+# Zone placement:
+#   Local Zone public  (eu-central-1-ist-1a) - ALB, NAT instance
+#   Local Zone private (eu-central-1-ist-1a) - all compute, all data
+#   Region endpoint    (parent AZ, euc1-az1) - interface VPC endpoints only
+#
+# Every tier including the ALB is therefore zonal: losing the Local Zone takes the
+# whole stack down. Accepted deliberately - data residency is the requirement being
+# served, not availability.
+#
+# Gateway endpoints (S3, S3 Express) are unaffected by limit 2: they are route table
+# entries, not ENIs in a subnet.
+# ---------------------------------------------------------------------------
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: Environment }
+        Parameters: [Environment]
+      - Label: { default: Identity provider (Amazon Cognito OR self-managed Keycloak) }
+        Parameters: [IdentityProvider, KeycloakInstanceType]
+      - Label: { default: Local Zone and its parent Region AZ }
+        Parameters:
+          - AvailabilityZone
+          - AvailabilityZoneId
+          - ParentRegionAvailabilityZoneId
+      - Label: { default: Networking }
+        Parameters: [VpcCidr, AllowedIngressCidr, EnforceBedrockSourceVpce]
+      - Label: { default: Compute }
+        Parameters:
+          - BackendInstanceType
+          - PIIDetectionInstanceType
+          - VaultInstanceType
+          - NatInstanceType
+          - LatestAmiId
+      - Label: { default: Load Balancer }
+        Parameters: [CertificateArn]
+
+Parameters:
+  Environment:
+    Type: String
+    Description: Deployment environment.
+    AllowedValues: [dev, prod]
+    Default: dev
+
+  IdentityProvider:
+    Type: String
+    Description: >-
+      Who authenticates users and issues the machine-to-machine (M2M) tokens every
+      internal hop requires. "cognito" (default): an Amazon Cognito user pool, its
+      hosted UI and two app clients. "keycloak": a self-managed Keycloak in the Local
+      Zone private subnet (KeycloakInstance, official release on Amazon Corretto 21
+      with a local PostgreSQL), published to browsers through this stack's ALB under
+      /auth/realms/pii-firewall. Exactly one of the two is created. Switching an
+      existing stack deletes the other provider's users and sessions; see the README
+      ("Identity provider") before changing it on a live stack.
+    AllowedValues: [cognito, keycloak]
+    Default: cognito
+
+  KeycloakInstanceType:
+    Type: String
+    Description: >-
+      keycloak mode only (ignored otherwise). Keycloak + its PostgreSQL. 2 vCPU /
+      8 GiB covers a prototype realm; the Istanbul Local Zone offers only c7i / m7i /
+      r7i (see NatInstanceType).
+    Default: m7i.large
+
+  AvailabilityZone:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Description: >-
+      The Local Zone that holds ALL compute and data. Must be opted in for this
+      account first (`aws ec2 modify-availability-zone-group`), otherwise every
+      subnet in it fails to create.
+    Default: eu-central-1-ist-1a
+
+  AvailabilityZoneId:
+    Type: String
+    Description: >-
+      Zone *ID* (NOT the zone name) of the same zone. Used as the S3 directory
+      bucket's LocationName and name suffix, which accept only an ID. This MUST
+      resolve to the same physical zone as 'AvailabilityZone' or the bucket lands
+      somewhere the compute is not - confirm with:
+      `aws ec2 describe-availability-zones --all-availability-zones
+      --region <region> --query
+      "AvailabilityZones[?ZoneName=='eu-central-1-ist-1a'].ZoneId"`.
+      Local Zone IDs (euc1-ist1-az1) are not shuffled per account, so Istanbul is
+      euc1-ist1-az1 everywhere; ordinary AZ IDs (euc1-az1) ARE account-specific.
+    Default: euc1-ist1-az1
+    AllowedPattern: '^[a-z]{3,4}[0-9](-[a-z0-9]+)*-az[0-9]+$'
+  VpcCidr:
+    Type: String
+    Description: CIDR block for the VPC (must be at least /22 to carve the /24 subnets).
+    Default: 10.0.0.0/16
+    AllowedPattern: '^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})/(\d{1,2})$'
+
+  AllowedIngressCidr:
+    Type: String
+    Description: >-
+      IPv4 CIDR allowed to reach the ALB on 443. No default: scripts/deploy.py sends
+      the public IPv4 address of the machine that runs it as a /32, or the value of
+      its --allowed-cidr option. The app-layer OIDC middleware also authenticates
+      every request except GET /health.
+    AllowedPattern: '^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})/(\d{1,2})$'
+
+  BackendInstanceType:
+    Type: String
+    Description: >-
+      Backend Orchestrator (FastAPI) instance type. It orchestrates; it runs no
+      inference. Document OCR (PaddleOCR), GLiNER and the vision model run on the PII
+      Detection and VL hosts. Move to c7i.xlarge (4 vCPU / 8 GiB) if uploads
+      are frequent, multi-page, or run concurrently.
+    Default: c7i.large
+
+  PIIDetectionInstanceType:
+    Type: String
+    Description: >-
+      PII Detection instance type: GLiNER (ONNX or PyTorch, chosen at deploy time) and
+      the PaddleOCR service share it, both on CPU. Compute-optimized with 8 vCPU /
+      16 GiB: both are CPU-bound, so vCPU count is what moves latency.
+    Default: c7i.2xlarge
+
+  VaultInstanceType:
+    Type: String
+    Description: >-
+      Vault + PostgreSQL instance type. 2 vCPU / 8 GiB - these are
+      control-plane services, not inference.
+    Default: m7i.large
+
+  ParentRegionAvailabilityZoneId:
+    Type: String
+    Description: >-
+      local-zone mode only (ignored otherwise). AZ *ID* of the parent-Region
+      Availability Zone that holds the VPC endpoint subnet. Interface endpoints
+      cannot be created in a Local Zone subnet, so they live here; nothing else is
+      placed in this subnet. Use the Local Zone's PARENT zone to keep the
+      Local-Zone-to-Region hop as short as AWS offers (Istanbul's parent is
+      euc1-az1). An AZ ID rather than a name on purpose: AWS maps AZ names to
+      physical zones differently in every account, so euc1-az1 is exact everywhere
+      while 'eu-central-1a' is only sometimes right. Confirm with:
+      `aws ec2 describe-availability-zones --all-availability-zones
+      --region <region> --query
+      "AvailabilityZones[?ZoneName=='eu-central-1-ist-1a'].ParentZoneId"`.
+    Default: euc1-az1
+    AllowedPattern: '^[a-z]{3,4}[0-9]-az[0-9]+$'
+
+  NatInstanceType:
+    Type: String
+    Description: >-
+      local-zone mode only - availability-zone mode uses a NAT gateway and never
+      creates this instance. The host merely forwards outbound 443 for three private
+      instances, so the smallest type available would be ample, but the Istanbul
+      Local Zone offers ONLY the c7i / m7i / r7i families - 33 types, no t3, t4g, m5
+      or any other burstable/older family (verified against the AWS Price List API
+      for location "Turkey (Istanbul)"). c7i.large is therefore the floor there, not
+      a sizing choice: a t3.nano cannot be launched in this zone at all.
+      AllowedValues is restricted to the types the zone actually has, so a wrong one
+      is rejected at parameter validation instead of failing a launch minutes into
+      the deploy. It also covers every candidate in deploy.py's capacity-fallback
+      chain for c7i.large, which would otherwise be rejected on retry. Re-check with:
+      `aws ec2 describe-instance-type-offerings --location-type availability-zone
+      --filters Name=location,Values=eu-central-1-ist-1a --region eu-central-1`.
+    AllowedValues: [c7i.large, c7i.xlarge, m7i.large, m7i.xlarge, r7i.large]
+    Default: c7i.large
+
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Description: Amazon Linux 2023 x86_64 AMI (resolved from SSM Public Parameter Store).
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+  CertificateArn:
+    Type: String
+    Description: >-
+      ACM certificate ARN for the ALB HTTPS (443) listener. REQUIRED - an HTTPS
+      listener cannot be created without a certificate. Create/import a cert in ACM
+      in this region first.
+    AllowedPattern: '^arn:aws[a-zA-Z-]*:acm:[a-z0-9-]+:\d{12}:certificate/.+$'
+
+  # -- Bedrock private path (blog Step 9) --------------------------------------
+  EnforceBedrockSourceVpce:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: >-
+      true (default) - the Backend may invoke Bedrock inference profiles and apply
+      the guardrail only through the Bedrock interface VPC endpoint (aws:SourceVpce),
+      may use foundation models only through an inference profile
+      (bedrock:InferenceProfileArn), and the endpoint policy limits the endpoint to
+      this account and these resources. false - the earlier policy without those
+      conditions and the default endpoint policy. A fallback switch only, for when
+      live verification shows the conditions block invocation.
+
+Conditions:
+  IsProd: !Equals [!Ref Environment, prod]
+
+  # PHYSICAL NAMES. The live stack "pii-firewall" keeps its original names, built
+  # from Environment (its ALB URL, user pool and Cognito domain must not change).
+  # Any other stack name gets names built from the stack name, so a second stack in
+  # the same account and Environment does not clash. scripts/deploy.py restricts the
+  # stack name to the shape and length every derived name needs (lowercase, at most
+  # 23 characters: the Keycloak target group "<stack>-keycloak" must fit in 32).
+  IsLegacyStackName: !Equals [!Ref 'AWS::StackName', pii-firewall]
+
+  # Exactly one identity provider exists (see IdentityProvider).
+  UseCognito: !Equals [!Ref IdentityProvider, cognito]
+  UseKeycloak: !Equals [!Ref IdentityProvider, keycloak]
+
+  # Bedrock only through the interface endpoint (see EnforceBedrockSourceVpce).
+  EnforceBedrockSourceVpce: !Equals [!Ref EnforceBedrockSourceVpce, 'true']
+
+Resources:
+
+  # =========================================================================
+  # NETWORKING - VPC, Local Zone subnets, parent-Region endpoint subnet, IGW,
+  # NAT instance, route tables. See the SPLIT-SUBNET LAYOUT note at the top of
+  # this file for why the zones are divided the way they are.
+  # =========================================================================
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true      # required for private DNS on the Bedrock endpoint
+      EnableDnsHostnames: true
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-vpc-${Environment}' }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project, Value: pii-firewall }
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-igw-${Environment}' }
+
+  VPCGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref VPC
+      InternetGatewayId: !Ref InternetGateway
+
+  # Public subnet in the compute zone - hosts the ALB, plus the NAT gateway
+  # (availability-zone mode) or the NAT instance (local-zone mode). In a Local Zone,
+  # outbound internet traffic leaves from the Local Zone itself, so the NAT's public
+  # address comes from Istanbul's network border group rather than from Frankfurt.
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Ref AvailabilityZone
+      CidrBlock: !Select [0, !Cidr [!Ref VpcCidr, 4, 8]]
+      MapPublicIpOnLaunch: true
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-public-a-${Environment}' }
+        - { Key: Tier, Value: public }
+        - { Key: Zone, Value: local-zone }
+  RegionEndpointSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZoneId: !Ref ParentRegionAvailabilityZoneId
+      CidrBlock: !Select [3, !Cidr [!Ref VpcCidr, 4, 8]]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-region-endpoints-${Environment}' }
+        - { Key: Tier, Value: private }
+        - { Key: Zone, Value: region-az }
+
+  # Private subnet in the compute zone - hosts ALL compute and is the only
+  # data-plane subnet.
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Ref AvailabilityZone
+      CidrBlock: !Select [2, !Cidr [!Ref VpcCidr, 4, 8]]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-private-a-${Environment}' }
+        - { Key: Tier, Value: private }
+        - { Key: Zone, Value: local-zone }
+
+  # --- Public routing ---
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-public-rt-${Environment}' }
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: VPCGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  # --- Parent-Region endpoint routing ---
+  # Deliberately has no 0.0.0.0/0 route. An explicit table (rather than falling
+  # through to the VPC's main table) keeps that guarantee from depending on what the
+  # main table happens to contain.
+  RegionEndpointRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-region-endpoints-rt-${Environment}' }
+
+  RegionEndpointSubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref RegionEndpointSubnet
+      RouteTableId: !Ref RegionEndpointRouteTable
+
+  # --- Outbound internet: a NAT instance (this Local Zone has no NAT gateway) ---
+  NatSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: NAT instance - forwards outbound HTTPS for the Local Zone private subnet.
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - Description: Outbound HTTPS being forwarded on behalf of the private subnet
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: !Ref VpcCidr
+      SecurityGroupEgress:
+        - Description: Forwarded HTTPS to internet and host dnf/SSM traffic
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+        - Description: DNS resolution via the in-VPC resolver (UDP)
+          IpProtocol: udp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: !Ref VpcCidr
+        - Description: DNS resolution via the in-VPC resolver (TCP)
+          IpProtocol: tcp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: !Ref VpcCidr
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-nat-sg-${Environment}' }
+
+  NatRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ssm-session-manager
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: SSMSessionManager
+                Effect: Allow
+                Action:
+                  - ssm:UpdateInstanceInformation
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                  - ec2messages:AcknowledgeMessage
+                  - ec2messages:DeleteMessage
+                  - ec2messages:FailMessage
+                  - ec2messages:GetEndpoint
+                  - ec2messages:GetMessages
+                  - ec2messages:SendReply
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+        # The NAT host runs no application, so journald on a box you cannot reach
+        # without SSM is the only record of why outbound traffic stopped. Shipping
+        # its logs is both the least-privilege remediation the scanners ask for and
+        # the only way to debug a NAT failure after the instance is replaced.
+        - PolicyName: cloudwatch-logs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ShipOwnLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource: !Sub
+                  'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/pii-firewall/nat/*'
+        # Lets UserData report "NAT is actually forwarding" back to this stack, so
+        # the instances that depend on it are not started before it works.
+        - PolicyName: signal-own-creation
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: SignalThisStackOnly
+                Effect: Allow
+                Action: cloudformation:SignalResource
+                Resource: !Ref AWS::StackId
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project, Value: pii-firewall }
+
+  NatInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref NatRole]
+
+  NatInstance:
+    Type: AWS::EC2::Instance
+    # The IGW route must exist before UserData runs: it installs a package and
+    # calls the CloudFormation endpoint, both over the internet.
+    DependsOn: [PublicDefaultRoute, PublicSubnetARouteTableAssociation]
+    CreationPolicy:
+      ResourceSignal:
+        Count: 1
+        Timeout: PT10M
+    Properties:
+      InstanceType: !Ref NatInstanceType
+      ImageId: !Ref LatestAmiId
+      SubnetId: !Ref PublicSubnetA
+      SecurityGroupIds: [!Ref NatSecurityGroup]
+      IamInstanceProfile: !Ref NatInstanceProfile
+      # Mandatory for a NAT: an instance drops packets that are neither from nor
+      # to itself while this check is on, which is exactly what forwarding is.
+      SourceDestCheck: false
+      DisableApiTermination: !If [IsProd, true, false]
+      # No MetadataOptions here: AWS::EC2::Instance has no such property (it lives
+      # on launch templates). IMDSv2 is still enforced - the Amazon Linux 2023 AMI
+      # is registered with imds-support=v2.0, so every instance launched from it
+      # requires a token, which is why the UserData below fetches one.
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 20
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: true
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+
+          IMDS_TOKEN=$(curl -sS -X PUT "http://169.254.169.254/latest/api/token" \
+            -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
+          INSTANCE_ID=$(curl -sS -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" \
+            http://169.254.169.254/latest/meta-data/instance-id)
+
+          signal() {
+            aws cloudformation signal-resource \
+              --stack-name ${AWS::StackName} \
+              --logical-resource-id NatInstance \
+              --unique-id "$INSTANCE_ID" \
+              --status "$1" \
+              --region ${AWS::Region} || true
+          }
+          # Fail the resource immediately instead of making the stack wait out the
+          # 10 minute timeout to learn the same thing.
+          trap 'signal FAILURE' ERR
+
+          echo "role=nat zone=local-zone" > /etc/pii-firewall-role
+
+          # iptables-nft provides the iptables CLI on Amazon Linux 2023 (the
+          # fallback covers AMI variants that only carry the meta-package). No
+          # 'dnf update' here: every private instance waits on this host's signal,
+          # so its boot is on the critical path of the whole stack.
+          dnf install -y iptables-nft || dnf install -y iptables
+
+          cat > /etc/sysctl.d/99-pii-firewall-nat.conf <<'PIIFW_SYSCTL'
+          net.ipv4.ip_forward = 1
+          net.ipv4.conf.all.send_redirects = 0
+          PIIFW_SYSCTL
+          sysctl --system
+
+          # Applied by a systemd unit rather than saved with 'iptables save', so
+          # the rules come back on every boot without depending on which
+          # iptables persistence package the AMI happens to ship.
+          cat > /usr/local/sbin/pii-firewall-nat.sh <<'PIIFW_NAT'
+          #!/bin/bash
+          # Masquerade VPC traffic out of whichever interface holds the default
+          # route. Every rule is checked (-C) before being added, so a re-run
+          # cannot stack duplicates.
+          set -euo pipefail
+          IFACE=$(ip -o -4 route show to default | awk '{print $5; exit}')
+          iptables -t nat -C POSTROUTING -s ${VpcCidr} -o "$IFACE" -j MASQUERADE 2>/dev/null \
+            || iptables -t nat -A POSTROUTING -s ${VpcCidr} -o "$IFACE" -j MASQUERADE
+          iptables -C FORWARD -s ${VpcCidr} -o "$IFACE" -j ACCEPT 2>/dev/null \
+            || iptables -A FORWARD -s ${VpcCidr} -o "$IFACE" -j ACCEPT
+          iptables -C FORWARD -d ${VpcCidr} -i "$IFACE" -m conntrack \
+            --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null \
+            || iptables -A FORWARD -d ${VpcCidr} -i "$IFACE" -m conntrack \
+              --ctstate ESTABLISHED,RELATED -j ACCEPT
+          # In-Local-Zone links run at 9001 bytes while the internet gateway path
+          # is 1500. Clamping the SYN's MSS to the real path MTU keeps a large
+          # transfer from depending on ICMP fragmentation-needed getting through.
+          iptables -t mangle -C POSTROUTING -o "$IFACE" -p tcp --tcp-flags SYN,RST SYN \
+            -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null \
+            || iptables -t mangle -A POSTROUTING -o "$IFACE" -p tcp --tcp-flags SYN,RST SYN \
+              -j TCPMSS --clamp-mss-to-pmtu
+          PIIFW_NAT
+          chmod 0755 /usr/local/sbin/pii-firewall-nat.sh
+
+          cat > /etc/systemd/system/pii-firewall-nat.service <<'PIIFW_UNIT'
+          [Unit]
+          Description=PII Firewall NAT masquerade for the Local Zone private subnet
+          Wants=network-online.target
+          After=network-online.target
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/usr/local/sbin/pii-firewall-nat.sh
+          [Install]
+          WantedBy=multi-user.target
+          PIIFW_UNIT
+          systemctl daemon-reload
+          systemctl enable --now pii-firewall-nat.service
+
+          # Only report success once forwarding is genuinely in place. The private
+          # instances DependsOn this resource, and their own UserData starts with
+          # 'dnf update -y' under 'set -e' - a premature SUCCESS here means they
+          # abort on the first package fetch and the stack succeeds with three
+          # half-configured hosts.
+          test "$(cat /proc/sys/net/ipv4/ip_forward)" = "1"
+          systemctl is-active --quiet pii-firewall-nat.service
+          signal SUCCESS
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-nat-${Environment}' }
+        - { Key: Role, Value: nat }
+        - { Key: Environment, Value: !Ref Environment }
+
+  # --- Private routing ---
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-private-rt-${Environment}' }
+
+  # Private egress goes to the NAT instance. There is no NAT gateway option: the
+  # Istanbul Local Zone does not offer one (support is per-Local-Zone), which is the
+  # whole reason this pattern runs a NAT host at all.
+  #
+  # This resource is also the ordering hinge for the private tier: it Refs the NAT
+  # instance, which is not CREATE_COMPLETE until its CreationPolicy signal confirms
+  # forwarding actually works, so anything that DependsOn this route is guaranteed a
+  # working outbound path.
+  PrivateDefaultRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      # EC2 resolves this to the instance's primary ENI. Replacing the instance
+      # therefore requires this route to be updated too, which CloudFormation
+      # handles because the route depends on the instance.
+      InstanceId: !Ref NatInstance
+
+  PrivateSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      RouteTableId: !Ref PrivateRouteTable
+
+  # =========================================================================
+  # SECURITY GROUPS
+  # SG-to-SG *ingress* rules are declared as standalone resources to avoid
+  # circular dependencies between mutually-referencing security groups.
+  # Egress is EXPLICITLY scoped on every group (the default allow-all is
+  # removed by declaring SecurityGroupEgress inline). Each tier may reach only
+  # the specific downstream port(s) it needs, plus outbound 443 (SSM Session
+  # Manager + package/model pulls through the NAT instance + Bedrock PrivateLink)
+  # and DNS (53) to the in-VPC resolver. No instance has any inbound path from the
+  # internet; the ALB is the sole ingress. Who enforces authentication there depends
+  # on the mode: the ALB's authenticate-cognito action in availability-zone mode,
+  # the app-layer middleware in local-zone mode (see HttpsListener).
+  # =========================================================================
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: ALB - direct HTTPS ingress from AllowedIngressCidr.
+      VpcId: !Ref VPC
+      # The ALB is the public entry point; AllowedIngressCidr governs who may reach it.
+      SecurityGroupIngress:
+        - Description: HTTPS from allowed clients
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: !Ref AllowedIngressCidr
+      SecurityGroupEgress:
+        - Description: Forward authenticated requests to the Backend Orchestrator
+          IpProtocol: tcp
+          FromPort: 8000
+          ToPort: 8000
+          DestinationSecurityGroupId: !Ref BackendSecurityGroup
+        - Description: Reach the Amazon Cognito OIDC endpoints (HTTPS) for the app-layer login
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+        - Description: DNS resolution via the in-VPC resolver (UDP)
+          IpProtocol: udp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: !Ref VpcCidr
+        - Description: DNS resolution via the in-VPC resolver (TCP)
+          IpProtocol: tcp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: !Ref VpcCidr
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-alb-sg-${Environment}' }
+
+  BackendSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Backend Orchestrator - inbound from ALB only.
+      VpcId: !Ref VPC
+      SecurityGroupEgress:
+        - Description: Call the PII Detection inference service
+          IpProtocol: tcp
+          FromPort: 8000
+          ToPort: 8000
+          DestinationSecurityGroupId: !Ref PIIDetectionSecurityGroup
+        - Description: Call the HashiCorp Vault API
+          IpProtocol: tcp
+          FromPort: 8200
+          ToPort: 8200
+          DestinationSecurityGroupId: !Ref VaultSecurityGroup
+        - Description: PostgreSQL on the Vault host (TLS, Vault-issued credentials)
+          IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          DestinationSecurityGroupId: !Ref VaultSecurityGroup
+        - Description: HTTPS for Bedrock PrivateLink, SSM Session Manager, and package/model pulls via the NAT instance
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+        - Description: DNS resolution via the in-VPC resolver (UDP)
+          IpProtocol: udp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: !Ref VpcCidr
+        - Description: DNS resolution via the in-VPC resolver (TCP)
+          IpProtocol: tcp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: !Ref VpcCidr
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-backend-sg-${Environment}' }
+
+  PIIDetectionSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: PII Detection - inbound from Backend only.
+      VpcId: !Ref VPC
+      SecurityGroupEgress:
+        - Description: HTTPS for SSM Session Manager and model/package pulls via the NAT instance
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+        - Description: DNS resolution via the in-VPC resolver (UDP)
+          IpProtocol: udp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: !Ref VpcCidr
+        - Description: DNS resolution via the in-VPC resolver (TCP)
+          IpProtocol: tcp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: !Ref VpcCidr
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-piidetect-sg-${Environment}' }
+
+  # Inbound rules are standalone (below): HashiCorp Vault :8200 and PostgreSQL :5432
+  # from the Backend SG only. Nothing else may reach Vault - its JWT auth role
+  # additionally requires the Backend's M2M token - and PostgreSQL's pg_hba.conf
+  # admits the Backend's IP only, over TLS.
+  VaultSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Vault + Keycloak - inbound from Backend only.
+      VpcId: !Ref VPC
+      SecurityGroupEgress:
+        - Description: HTTPS for SSM Session Manager and package pulls via the NAT instance
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+        - Description: DNS resolution via the in-VPC resolver (UDP)
+          IpProtocol: udp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: !Ref VpcCidr
+        - Description: DNS resolution via the in-VPC resolver (TCP)
+          IpProtocol: tcp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: !Ref VpcCidr
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-vault-sg-${Environment}' }
+
+  # HTTPS in from the Backend only (VpcEndpointIngressFromBackend), and no outbound
+  # rule that allows anything: an endpoint ENI never initiates traffic, and the
+  # loopback-only rule replaces the default allow-all egress.
+  VpcEndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Bedrock interface endpoint - HTTPS from Backend only.
+      VpcId: !Ref VPC
+      SecurityGroupEgress:
+        - Description: No outbound traffic (replaces the default allow-all rule)
+          IpProtocol: icmp
+          FromPort: -1
+          ToPort: -1
+          CidrIp: 127.0.0.1/32
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-vpce-sg-${Environment}' }
+
+  # Dedicated to the SNS interface endpoint: HTTPS in from the Backend only, and no
+  # outbound rule that allows anything (an endpoint ENI never initiates traffic;
+  # the loopback-only rule replaces the default allow-all egress).
+  SnsEndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: SNS interface endpoint - HTTPS from Backend only.
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - Description: HTTPS to the SNS endpoint from the Backend
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          SourceSecurityGroupId: !Ref BackendSecurityGroup
+      SecurityGroupEgress:
+        - Description: No outbound traffic (replaces the default allow-all rule)
+          IpProtocol: icmp
+          FromPort: -1
+          ToPort: -1
+          CidrIp: 127.0.0.1/32
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-sns-vpce-sg-${Environment}' }
+
+  # --- Standalone SG rules ---
+  BackendIngressFromAlb:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref BackendSecurityGroup
+      Description: FastAPI app port from ALB
+      IpProtocol: tcp
+      FromPort: 8000
+      ToPort: 8000
+      SourceSecurityGroupId: !Ref AlbSecurityGroup
+
+  PIIDetectionIngressFromBackend:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref PIIDetectionSecurityGroup
+      Description: vLLM/GLiNER inference port from Backend
+      IpProtocol: tcp
+      FromPort: 8000
+      ToPort: 8000
+      SourceSecurityGroupId: !Ref BackendSecurityGroup
+
+  VaultIngressFromBackend:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref VaultSecurityGroup
+      Description: HashiCorp Vault API from Backend
+      IpProtocol: tcp
+      FromPort: 8200
+      ToPort: 8200
+      SourceSecurityGroupId: !Ref BackendSecurityGroup
+
+  PostgresIngressFromBackend:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref VaultSecurityGroup
+      Description: PostgreSQL from Backend (TLS, Vault-issued credentials)
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      SourceSecurityGroupId: !Ref BackendSecurityGroup
+
+  VpcEndpointIngressFromBackend:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref VpcEndpointSecurityGroup
+      Description: HTTPS to Bedrock endpoint from Backend
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      SourceSecurityGroupId: !Ref BackendSecurityGroup
+
+  # --- Keycloak (IdentityProvider=keycloak only) ---------------------------
+  # Keycloak runs on its own host (KeycloakInstance) with HTTPS on 8443 and no
+  # plain-HTTP listener. Inbound 8443 from exactly four groups:
+  #   ALB          browsers reach /auth/realms/pii-firewall/* and /auth/resources/*
+  #                through the listener rule below (nothing else under /auth);
+  #   Backend      authorization-code exchange, client_credentials, JWKS;
+  #   PII-Detect   JWKS for token verification (the Gemma-VL host shares this SG);
+  #   Vault        JWKS for Vault's JWT auth method.
+  # Outbound: 8200 to Vault (the host's own LUKS key, and writing the client
+  # secrets it generates), 443 for SSM + package pulls via the NAT, DNS.
+  KeycloakSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: UseKeycloak
+    Properties:
+      GroupDescription: Keycloak - inbound 8443 from ALB, Backend, inference and Vault only.
+      VpcId: !Ref VPC
+      SecurityGroupEgress:
+        - Description: HashiCorp Vault (LUKS key, writing the Keycloak client secrets)
+          IpProtocol: tcp
+          FromPort: 8200
+          ToPort: 8200
+          DestinationSecurityGroupId: !Ref VaultSecurityGroup
+        - Description: HTTPS for SSM Session Manager and package/release pulls via the NAT instance
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+        - Description: DNS resolution via the in-VPC resolver (UDP)
+          IpProtocol: udp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: !Ref VpcCidr
+        - Description: DNS resolution via the in-VPC resolver (TCP)
+          IpProtocol: tcp
+          FromPort: 53
+          ToPort: 53
+          CidrIp: !Ref VpcCidr
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-keycloak-sg-${Environment}' }
+
+  KeycloakIngressFromAlb:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: UseKeycloak
+    Properties:
+      GroupId: !Ref KeycloakSecurityGroup
+      Description: Keycloak HTTPS from the ALB (realm pii-firewall login pages only)
+      IpProtocol: tcp
+      FromPort: 8443
+      ToPort: 8443
+      SourceSecurityGroupId: !Ref AlbSecurityGroup
+
+  KeycloakIngressFromBackend:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: UseKeycloak
+    Properties:
+      GroupId: !Ref KeycloakSecurityGroup
+      Description: Keycloak HTTPS from the Backend (token, JWKS)
+      IpProtocol: tcp
+      FromPort: 8443
+      ToPort: 8443
+      SourceSecurityGroupId: !Ref BackendSecurityGroup
+
+  KeycloakIngressFromInference:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: UseKeycloak
+    Properties:
+      GroupId: !Ref KeycloakSecurityGroup
+      Description: Keycloak HTTPS from the inference hosts (JWKS)
+      IpProtocol: tcp
+      FromPort: 8443
+      ToPort: 8443
+      SourceSecurityGroupId: !Ref PIIDetectionSecurityGroup
+
+  KeycloakIngressFromVault:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: UseKeycloak
+    Properties:
+      GroupId: !Ref KeycloakSecurityGroup
+      Description: Keycloak HTTPS from the Vault host (JWKS for Vault JWT auth)
+      IpProtocol: tcp
+      FromPort: 8443
+      ToPort: 8443
+      SourceSecurityGroupId: !Ref VaultSecurityGroup
+
+  # Matching egress on the callers (each group's egress is explicit).
+  AlbEgressToKeycloak:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: UseKeycloak
+    Properties:
+      GroupId: !Ref AlbSecurityGroup
+      Description: Forward the Keycloak login pages to Keycloak (HTTPS)
+      IpProtocol: tcp
+      FromPort: 8443
+      ToPort: 8443
+      DestinationSecurityGroupId: !Ref KeycloakSecurityGroup
+
+  BackendEgressToKeycloak:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: UseKeycloak
+    Properties:
+      GroupId: !Ref BackendSecurityGroup
+      Description: Keycloak token and JWKS endpoints (in-VPC address)
+      IpProtocol: tcp
+      FromPort: 8443
+      ToPort: 8443
+      DestinationSecurityGroupId: !Ref KeycloakSecurityGroup
+
+  InferenceEgressToKeycloak:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: UseKeycloak
+    Properties:
+      GroupId: !Ref PIIDetectionSecurityGroup
+      Description: Keycloak JWKS for the inference auth middleware
+      IpProtocol: tcp
+      FromPort: 8443
+      ToPort: 8443
+      DestinationSecurityGroupId: !Ref KeycloakSecurityGroup
+
+  VaultEgressToKeycloak:
+    Type: AWS::EC2::SecurityGroupEgress
+    Condition: UseKeycloak
+    Properties:
+      GroupId: !Ref VaultSecurityGroup
+      Description: Keycloak JWKS for the Vault JWT auth method
+      IpProtocol: tcp
+      FromPort: 8443
+      ToPort: 8443
+      DestinationSecurityGroupId: !Ref KeycloakSecurityGroup
+
+  # Keycloak's host script writes the client secrets it generates into Vault and
+  # reads its own LUKS key there (TLS-certificate login, CN pii-firewall-keycloak,
+  # token bound to the Keycloak host's IP). Without this rule both would have to
+  # travel through SSM, which is exactly what must not happen.
+  VaultIngressFromKeycloak:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: UseKeycloak
+    Properties:
+      GroupId: !Ref VaultSecurityGroup
+      Description: HashiCorp Vault API from Keycloak (client secrets, LUKS key)
+      IpProtocol: tcp
+      FromPort: 8200
+      ToPort: 8200
+      SourceSecurityGroupId: !Ref KeycloakSecurityGroup
+
+  # =========================================================================
+  # VPC ENDPOINTS
+  # =========================================================================
+  # Interface endpoint: Amazon Bedrock runtime over PrivateLink. Only PII-free
+  # payloads reach Bedrock, and only via this private path (enforced in IAM).
+  #
+  # In local-zone mode the ENI cannot sit next to the compute - interface endpoints
+  # cannot be created in a Local Zone subnet at all - so it goes in the
+  # parent-Region subnet. The Backend still reaches it privately: PrivateDnsEnabled
+  # makes bedrock-runtime.<region>.amazonaws.com resolve to this ENI's private
+  # address from anywhere in the VPC, and the Local-Zone-to-Region link carries the
+  # request. Bedrock is a Regional service, so that hop exists no matter where the
+  # ENI sits; what matters for the pattern is that redaction has already happened
+  # before the request is made. In availability-zone mode the ENI is simply in the
+  # private subnet with the compute.
+  BedrockVpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.bedrock-runtime'
+      VpcEndpointType: Interface
+      VpcId: !Ref VPC
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - !Ref RegionEndpointSubnet
+      SecurityGroupIds:
+        - !Ref VpcEndpointSecurityGroup
+      # Second layer for the Backend's aws:SourceVpce conditions (BackendRole):
+      # the endpoint carries only this account's principals and only inference
+      # through this Region's inference profiles, the foundation models they
+      # route to, and this stack's guardrail. Principal '*' plus
+      # aws:PrincipalAccount (like SnsVpcEndpoint) because naming BackendRole here
+      # would be a circular reference (its policy refs this endpoint). Omitted
+      # (default full-access endpoint policy) when EnforceBedrockSourceVpce=false.
+      PolicyDocument: !If
+        - EnforceBedrockSourceVpce
+        - Version: '2012-10-17'
+          Statement:
+            - Sid: AccountInferenceAndGuardrailOnly
+              Effect: Allow
+              Principal: '*'
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+                - bedrock:ApplyGuardrail
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*'
+                - !Sub 'arn:${AWS::Partition}:bedrock:*::foundation-model/*'
+                - !GetAtt Guardrail.GuardrailArn
+              Condition:
+                StringEquals:
+                  aws:PrincipalAccount: !Ref AWS::AccountId
+        - !Ref AWS::NoValue
+
+  # Interface endpoint: Amazon SNS, for the Backend's admin alerts. Like Bedrock's it
+  # sits in the parent-Region subnet (a Local Zone subnet cannot host an interface
+  # endpoint) and private DNS makes sns.<region>.amazonaws.com resolve to it from
+  # the Local Zone. The endpoint policy allows only what the Backend needs on this
+  # one topic: publish alerts and manage the topic's email subscriptions (the admin
+  # console's recipient list). Unsubscribe names a subscription ARN, which is the
+  # topic ARN plus ':<id>', so that form is listed for it alongside the topic ARN.
+  SnsVpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.sns'
+      VpcEndpointType: Interface
+      VpcId: !Ref VPC
+      PrivateDnsEnabled: true
+      SubnetIds:
+        - !Ref RegionEndpointSubnet
+      SecurityGroupIds:
+        - !Ref SnsEndpointSecurityGroup
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AdminAlertTopicOnly
+            Effect: Allow
+            Principal: '*'
+            Action:
+              - sns:Publish
+              - sns:Subscribe
+              - sns:ListSubscriptionsByTopic
+            Resource: !Ref AdminAlertTopic
+            Condition:
+              StringEquals:
+                aws:PrincipalAccount: !Ref AWS::AccountId
+          - Sid: AdminAlertTopicUnsubscribeOnly
+            Effect: Allow
+            Principal: '*'
+            Action: sns:Unsubscribe
+            Resource:
+              - !Ref AdminAlertTopic
+              - !Sub '${AdminAlertTopic}:*'
+            Condition:
+              StringEquals:
+                aws:PrincipalAccount: !Ref AWS::AccountId
+
+  # =========================================================================
+  # ADMIN ALERTS (SNS). Published by the Backend on a Layer 2 or Layer 3 block
+  # and on a Layer 1 detection outage. Messages carry metadata only (event,
+  # layer, review-item ids, entity TYPES and counts, timestamp, review link);
+  # never matched text, tokens, session content or user identity. Encrypted
+  # with the AWS managed SNS key.
+  # =========================================================================
+  AdminAlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: PII Firewall admin alerts
+      KmsMasterKeyId: alias/aws/sns
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-admin-alerts-${Environment}' }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project, Value: pii-firewall }
+
+  # Refuse any publish that is not over TLS.
+  AdminAlertTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref AdminAlertTopic]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: sns:Publish
+            Resource: !Ref AdminAlertTopic
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  # Gateway endpoint: standard S3 (com.amazonaws.<region>.s3), on the route table of
+  # the Local Zone private subnet. In-VPC access to REGULAR S3 over a private path:
+  # Amazon Linux 2023 package mirrors. Gateway endpoints are route-table entries, so
+  # they serve Local Zone subnets
+  # (https://docs.aws.amazon.com/AmazonS3/latest/userguide/connectivity-lz-directory-buckets.html).
+  # The documents and deploy-artifacts buckets are S3 *directory* buckets, reached via
+  # the separate s3express gateway endpoint below - not through this one.
+  S3GatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
+      VpcEndpointType: Gateway
+      VpcId: !Ref VPC
+      RouteTableIds:
+        - !Ref PrivateRouteTable
+
+  # Gateway endpoint: S3 Express One Zone (com.amazonaws.<region>.s3express).
+  # Gives the hosts a private, in-VPC path to the directory buckets' zonal +
+  # regional endpoints (CreateSession + object operations) with no internet/NAT
+  # hop: the Backend to the documents bucket, every host to the artifacts bucket. This is the S3 Express equivalent of the standard-S3 gateway endpoint.
+  S3ExpressGatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3express'
+      VpcEndpointType: Gateway
+      VpcId: !Ref VPC
+      RouteTableIds:
+        - !Ref PrivateRouteTable
+
+  # =========================================================================
+  # S3 DIRECTORY BUCKET - document store (originals + redacted), single-zone,
+  # SSE-S3 encrypted, reached in-VPC via the s3express gateway endpoint.
+  #
+  # An S3 *directory* bucket (AWS::S3Express::DirectoryBucket) pinned to whichever
+  # zone the compute is in. In local-zone mode that is what keeps document bytes in
+  # Türkiye - directory buckets are the ONLY S3 bucket type available in a Local
+  # Zone - and the zone must be opted in and must actually offer S3 (Istanbul does;
+  # not every Local Zone does). In availability-zone mode the same resource is an
+  # ordinary S3 Express One Zone bucket. Same API and access pattern either way;
+  # only DataRedundancy and LocationName change.
+  #
+  # TRADEOFFS - important for a PII document store, review before prod:
+  #   * Durability/availability: objects live in ONE zone, NOT the >=3-AZ /
+  #     11-nines model of standard S3. A lost zone can mean lost data - there is no
+  #     cross-zone redundancy here, and a Local Zone is a smaller failure domain
+  #     than a Region.
+  #   * No S3 Versioning (unsupported) - accidental overwrite/delete is not
+  #     recoverable. No lifecycle *tiering*. No ACLs / public-access-block (private
+  #     by design).
+  #   * Access is session-based: the Backend is granted s3express:CreateSession on
+  #     the bucket ARN (see BackendRole), not object-level s3:Get/PutObject.
+  # =========================================================================
+  DocumentsBucket:
+    Type: AWS::S3Express::DirectoryBucket
+    # Prototype uses the default DeletionPolicy (Delete). A directory bucket must
+    # be EMPTY before it can be deleted (undeploy.py empties it first). For prod,
+    # set Retain to protect stored documents from accidental stack deletion.
+    Properties:
+      # Directory bucket names MUST be '<base>--<zone-id>--x-s3', where <zone-id>
+      # is the AZ *ID* (e.g. euc1-az1), NOT the AZ name (eu-central-1a). Region is
+      # intentionally dropped from the base name - the zone id already pins it.
+      BucketName: !If
+        - IsLegacyStackName
+        - !Sub 'pii-firewall-docs-${Environment}-${AWS::AccountId}--${AvailabilityZoneId}--x-s3'
+        - !Sub '${AWS::StackName}-docs-${AWS::AccountId}--${AvailabilityZoneId}--x-s3'
+      # Must agree with LocationName below: a Local Zone id requires
+      # SingleLocalZone. (An ordinary AZ id would need SingleAvailabilityZone, and a
+      # mismatch fails the bucket create - but this template only targets a Local
+      # Zone.)
+      DataRedundancy: SingleLocalZone
+      # The zone the bucket is pinned to. MUST be the same physical zone as the
+      # compute (see AvailabilityZoneId) - that co-location is the point.
+      LocationName: !Ref AvailabilityZoneId
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          # SSE-S3 (AES256) is the directory-bucket default; kept explicit. For
+          # production, consider SSE-KMS (requires BucketKeyEnabled: true and
+          # kms perms on the Backend role).
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-docs-${Environment}' }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project, Value: pii-firewall }
+
+  # =========================================================================
+  # S3 DIRECTORY BUCKET - deploy artifacts, in the same Local Zone as the compute.
+  #
+  # scripts/deploy.py uploads the files it installs on the hosts (app archive, host
+  # and check scripts, model env files, units, the deploy CA certificate) under
+  # <run id>/ and removes earlier runs; each host checks every file's size and
+  # SHA-256 before using it. Separate from the documents bucket: different contents
+  # and different access (hosts read-only here, the Backend read-write there). The
+  # hosts reach it through S3ExpressGatewayEndpoint. Directory buckets block public
+  # access and encrypt with SSE-S3 by default. undeploy.py empties it before the
+  # stack delete.
+  # =========================================================================
+  ArtifactsBucket:
+    Type: AWS::S3Express::DirectoryBucket
+    Properties:
+      BucketName: !Sub '${AWS::StackName}-art-${AWS::AccountId}--${AvailabilityZoneId}--x-s3'
+      DataRedundancy: SingleLocalZone
+      LocationName: !Ref AvailabilityZoneId
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      Tags:
+        - { Key: Name, Value: !Sub '${AWS::StackName}-artifacts' }
+        - { Key: Project, Value: pii-firewall }
+
+  # Only principals of this account may open a session (the instance roles ReadOnly,
+  # the deploy role ReadWrite), and only over TLS 1.2 or later. Condition keys for
+  # s3express:CreateSession:
+  # https://docs.aws.amazon.com/service-authorization/latest/reference/list_s3express.html
+  # (s3express:SessionMode, s3express:TlsVersion);
+  # https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-express-security-iam-example-bucket-policies.html
+  ArtifactsBucketPolicy:
+    Type: AWS::S3Express::BucketPolicy
+    Properties:
+      Bucket: !Ref ArtifactsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: SessionsForThisAccountOnly
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root'
+            Action: s3express:CreateSession
+            Resource: !GetAtt ArtifactsBucket.Arn
+          - Sid: DenyOlderThanTls12
+            Effect: Deny
+            Principal: '*'
+            Action: s3express:CreateSession
+            Resource: !GetAtt ArtifactsBucket.Arn
+            Condition:
+              NumericLessThan:
+                s3express:TlsVersion: '1.2'
+
+  # NOTE: the documents bucket has no bucket policy. S3 Express One Zone authorizes
+  # object operations through a CreateSession *session token*, not per request, so
+  # aws:SourceVpc / TLS conditions in a bucket policy would not apply to object I/O.
+  # Access is therefore controlled in IAM instead: ONLY BackendRole is granted
+  # s3express:CreateSession on this bucket (see BackendRole), and its traffic
+  # stays private via the s3express gateway endpoint (S3 Express endpoints are
+  # HTTPS-only). For an explicit VPC-endpoint restriction as defense-in-depth, add
+  # an AWS::S3Express::BucketPolicy that denies s3express:CreateSession unless
+  # aws:SourceVpce equals S3ExpressGatewayEndpoint - but first verify that
+  # condition key is honored for CreateSession in your account/region, since an
+  # unsupported key in a directory-bucket policy will break stack creation.
+
+  # =========================================================================
+  # AMAZON BEDROCK GUARDRAIL (Layer 2 - fail-closed PII block on text)
+  # =========================================================================
+  Guardrail:
+    Type: AWS::Bedrock::Guardrail
+    Properties:
+      Name: !If
+        - IsLegacyStackName
+        - !Sub 'pii-firewall-guardrail-${Environment}'
+        - !Sub '${AWS::StackName}-guardrail'
+      Description: >-
+        Fail-closed guardrail for the PII Firewall. Blocks PII, prompt-injection
+        attempts, and custom Turkish PII (TC Kimlik No, +90 phone numbers).
+      BlockedInputMessaging: >-
+        Request blocked: the input may contain personal data (PII) or a prompt-injection
+        attempt. Under the data-sovereignty policy this request cannot be processed.
+      BlockedOutputsMessaging: >-
+        Response blocked: the generated output may contain personal data (PII) and was
+        withheld under the data-sovereignty policy.
+      # --- Content filters ---
+      ContentPolicyConfig:
+        FiltersConfig:
+          # PROMPT_ATTACK is input-only; OutputStrength MUST be NONE or creation fails.
+          - Type: PROMPT_ATTACK
+            InputStrength: HIGH
+            OutputStrength: NONE
+      # --- Sensitive information (PII + custom regex) ---
+      SensitiveInformationPolicyConfig:
+        # Keep equal to GUARDRAIL_PII_TO_CANONICAL in backend/orchestrator/entity_policy.py
+        # (a unit test checks it). Layer 1 redacts each of these types by default, so the
+        # guardrail is a backstop. AGE is not listed: ages and counts are too ambiguous
+        # to block, and Layer 1 passes AGE through by default.
+        PiiEntitiesConfig:
+          - { Type: NAME, Action: BLOCK }
+          - { Type: ADDRESS, Action: BLOCK }
+          - { Type: EMAIL, Action: BLOCK }
+          - { Type: PHONE, Action: BLOCK }
+          - { Type: USERNAME, Action: BLOCK }
+          - { Type: PASSWORD, Action: BLOCK }
+          - { Type: DRIVER_ID, Action: BLOCK }
+          - { Type: LICENSE_PLATE, Action: BLOCK }
+          - { Type: VEHICLE_IDENTIFICATION_NUMBER, Action: BLOCK }
+          - { Type: CREDIT_DEBIT_CARD_NUMBER, Action: BLOCK }
+          - { Type: CREDIT_DEBIT_CARD_CVV, Action: BLOCK }
+          - { Type: CREDIT_DEBIT_CARD_EXPIRY, Action: BLOCK }
+          - { Type: INTERNATIONAL_BANK_ACCOUNT_NUMBER, Action: BLOCK }
+          # IP and MAC addresses are matched by the strict regexes below instead of the
+          # built-in IP_ADDRESS / MAC_ADDRESS types, which also matched gene variant
+          # notation and hex-like lab IDs. The regexes match only the real formats.
+          - { Type: PIN, Action: BLOCK }
+          - { Type: SWIFT_CODE, Action: BLOCK }
+        RegexesConfig:
+          # Turkish national ID (TC Kimlik No): 11 digits, cannot start with 0.
+          - Name: turkish-tc-kimlik
+            Description: Turkish national identification number (TC Kimlik No)
+            Pattern: '\b[1-9]\d{10}\b'
+            Action: BLOCK
+          # Turkish phone number (+90 / 90 with optional separators).
+          - Name: turkish-phone
+            Description: Turkish phone number (+90 format)
+            Pattern: '\b\+?90[\s-]?\d{3}[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}\b'
+            Action: BLOCK
+          # MAC address: six hex pairs separated by : or -, or three dotted hex quads.
+          - Name: mac-address
+            Description: MAC address (six hex pairs with colons or dashes, or dotted quads)
+            Pattern: '\b[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}\b|\b[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\b'
+            Action: BLOCK
+          # IPv4 address: four dot-separated octets 0-255.
+          - Name: ipv4-address
+            Description: IPv4 address
+            Pattern: '\b(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}\b'
+            Action: BLOCK
+          # IPv6 address: eight groups, or a compressed form with ::.
+          - Name: ipv6-address
+            Description: IPv6 address (full or compressed)
+            Pattern: '\b(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}\b|\b(?:[0-9A-Fa-f]{1,4}:){1,7}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})?'
+            Action: BLOCK
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-guardrail-${Environment}' }
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project, Value: pii-firewall }
+
+  # =========================================================================
+  # IAM - instance roles (unnamed so CAPABILITY_IAM is sufficient)
+  # =========================================================================
+  BackendRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        # Deploy artifacts: a ReadOnly session on this stack's artifacts directory
+        # bucket only (scripts/artifacts.py; each file's SHA-256 is checked on the host).
+        - PolicyName: deploy-artifacts-read
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadOnlySessionOnDeployArtifacts
+                Effect: Allow
+                Action: s3express:CreateSession
+                Resource: !GetAtt ArtifactsBucket.Arn
+                Condition:
+                  StringEquals:
+                    s3express:SessionMode: ReadOnly
+        - PolicyName: ssm-session-manager
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: SSMSessionManager
+                Effect: Allow
+                Action:
+                  - ssm:UpdateInstanceInformation
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                  - ec2messages:AcknowledgeMessage
+                  - ec2messages:DeleteMessage
+                  - ec2messages:FailMessage
+                  - ec2messages:GetEndpoint
+                  - ec2messages:GetMessages
+                  - ec2messages:SendReply
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+        # Lets the host ship its own logs to CloudWatch Logs, scoped to its own log
+        # group (the ARN pins the Region). The same actions as the NAT host has.
+        - PolicyName: cloudwatch-logs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ShipOwnLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource: !Sub
+                  'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/${AWS::StackName}/backend/*'
+        - PolicyName: bedrock-and-s3-access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Bedrock InvokeModel (Converse) + guardrail access, blog Step 9.
+              # Every model id the Backend sends is a cross-Region inference profile
+              # (eu.* / global.*, see bedrock_client.py). For such a call Bedrock
+              # authorizes the inference profile (source Region, the request as it
+              # arrived) and the foundation model in the source and every
+              # destination Region; bedrock:InferenceProfileArn is set only on the
+              # foundation-model evaluations
+              # (https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html,
+              #  https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-prereq.html).
+              # So with EnforceBedrockSourceVpce=true (default):
+              #   1. the inference profile is usable only through the Bedrock
+              #      interface endpoint (aws:SourceVpce);
+              #   2. foundation models are usable only through an inference profile
+              #      of this account and Region (bedrock:InferenceProfileArn), never
+              #      directly - so no model is reachable without passing statement 1;
+              #   3. the guardrail is applied only through the endpoint.
+              # The docs do not say whether aws:SourceVpce is present on the routed
+              # foundation-model evaluations, so it is not required there; the
+              # BedrockVpcEndpoint policy is the second layer. With the parameter
+              # false only the Condition blocks drop out (fallback). The statements
+              # themselves stay fixed so policy scanners can still read them.
+              - Sid: BedrockInferenceProfileViaVpcEndpoint
+                Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                  - bedrock:InvokeModelWithResponseStream
+                Resource: !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*'
+                Condition: !If
+                  - EnforceBedrockSourceVpce
+                  - StringEquals:
+                      aws:SourceVpce: !Ref BedrockVpcEndpoint
+                  - !Ref AWS::NoValue
+              - Sid: BedrockFoundationModelOnlyViaInferenceProfile
+                Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                  - bedrock:InvokeModelWithResponseStream
+                Resource: !Sub 'arn:${AWS::Partition}:bedrock:*::foundation-model/*'
+                Condition: !If
+                  - EnforceBedrockSourceVpce
+                  - StringLike:
+                      bedrock:InferenceProfileArn: !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*'
+                  - !Ref AWS::NoValue
+              # The Backend runs Layer 2 as its own ApplyGuardrail calls (input before
+              # and reply after each Converse call, which carries no guardrailConfig).
+              # No aws:SourceVpce here: a Converse call that carries a guardrail
+              # authorizes bedrock:ApplyGuardrail in a context without aws:SourceVpce,
+              # like the routed foundation-model evaluations above. The statement is
+              # scoped to this stack's guardrail, and the endpoint policy limits the
+              # endpoint to it.
+              - Sid: BedrockGuardrailOnThisStack
+                Effect: Allow
+                Action: bedrock:ApplyGuardrail
+                Resource: !GetAtt Guardrail.GuardrailArn
+              # S3 Express One Zone: object (zonal) operations are authorized by a
+              # session token from CreateSession, so directory-bucket access is
+              # granted SOLELY via s3express:CreateSession on the *bucket* ARN -
+              # there is no separate s3:GetObject/s3:PutObject grant for directory
+              # buckets. With no SessionMode condition a ReadWrite session is issued
+              # (the Backend must store both the original and the redacted doc).
+              # This role is the ONLY principal granted CreateSession, which is the
+              # primary access control now that the VPC-only bucket policy is gone.
+              - Sid: S3ExpressDocumentAccess
+                Effect: Allow
+                Action: s3express:CreateSession
+                Resource: !GetAtt DocumentsBucket.Arn
+        # The app reads its two Cognito app-client secrets (browser login code
+        # exchange + M2M tokens) at startup and keeps them in memory, so they never
+        # sit in the env file, UserData or an SSM command. Read-only, one action,
+        # this user pool only.
+        # keycloak mode: no such permission. The Keycloak client secrets are read
+        # from HashiCorp Vault in the Local Zone instead (orchestrator/idp_secrets.py).
+        - !If
+          - UseCognito
+          - PolicyName: cognito-client-secret-read
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Sid: ReadOwnAppClientSecrets
+                  Effect: Allow
+                  Action: cognito-idp:DescribeUserPoolClient
+                  Resource: !GetAtt CognitoUserPool.Arn
+          - !Ref AWS::NoValue
+        # Admin alerts (metadata only) to the one topic this stack owns, and the
+        # topic's email subscriptions, which the admin console's recipient list
+        # manages. Subscribe is limited to the email protocol.
+        - PolicyName: admin-alert-publish
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: PublishAdminAlerts
+                Effect: Allow
+                Action:
+                  - sns:Publish
+                  - sns:ListSubscriptionsByTopic
+                Resource: !Ref AdminAlertTopic
+              - Sid: SubscribeEmailProtocolOnly
+                Effect: Allow
+                Action: sns:Subscribe
+                Resource: !Ref AdminAlertTopic
+                Condition:
+                  StringEquals:
+                    sns:Protocol: email
+              - Sid: UnsubscribeAlertTopicSubscriptions
+                Effect: Allow
+                Action: sns:Unsubscribe
+                Resource:
+                  - !Ref AdminAlertTopic
+                  - !Sub '${AdminAlertTopic}:*'
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project, Value: pii-firewall }
+
+  BackendInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref BackendRole]
+
+  PIIDetectionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        # Deploy artifacts: a ReadOnly session on this stack's artifacts directory
+        # bucket only (scripts/artifacts.py; each file's SHA-256 is checked on the host).
+        - PolicyName: deploy-artifacts-read
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadOnlySessionOnDeployArtifacts
+                Effect: Allow
+                Action: s3express:CreateSession
+                Resource: !GetAtt ArtifactsBucket.Arn
+                Condition:
+                  StringEquals:
+                    s3express:SessionMode: ReadOnly
+        - PolicyName: ssm-session-manager
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: SSMSessionManager
+                Effect: Allow
+                Action:
+                  - ssm:UpdateInstanceInformation
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                  - ec2messages:AcknowledgeMessage
+                  - ec2messages:DeleteMessage
+                  - ec2messages:FailMessage
+                  - ec2messages:GetEndpoint
+                  - ec2messages:GetMessages
+                  - ec2messages:SendReply
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+        # Lets the host ship its own logs to CloudWatch Logs, scoped to its own log
+        # group (the ARN pins the Region). The same actions as the NAT host has.
+        - PolicyName: cloudwatch-logs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ShipOwnLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource: !Sub
+                  'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/${AWS::StackName}/pii-detect/*'
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project, Value: pii-firewall }
+
+  PIIDetectionInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref PIIDetectionRole]
+
+  VaultRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        # Deploy artifacts: a ReadOnly session on this stack's artifacts directory
+        # bucket only (scripts/artifacts.py; each file's SHA-256 is checked on the host).
+        - PolicyName: deploy-artifacts-read
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadOnlySessionOnDeployArtifacts
+                Effect: Allow
+                Action: s3express:CreateSession
+                Resource: !GetAtt ArtifactsBucket.Arn
+                Condition:
+                  StringEquals:
+                    s3express:SessionMode: ReadOnly
+        - PolicyName: ssm-session-manager
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: SSMSessionManager
+                Effect: Allow
+                Action:
+                  - ssm:UpdateInstanceInformation
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                  - ec2messages:AcknowledgeMessage
+                  - ec2messages:DeleteMessage
+                  - ec2messages:FailMessage
+                  - ec2messages:GetEndpoint
+                  - ec2messages:GetMessages
+                  - ec2messages:SendReply
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+        # Lets the host ship its own logs to CloudWatch Logs, scoped to its own log
+        # group (the ARN pins the Region). The same actions as the NAT host has.
+        - PolicyName: cloudwatch-logs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ShipOwnLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource: !Sub
+                  'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/${AWS::StackName}/vault/*'
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project, Value: pii-firewall }
+
+  VaultInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref VaultRole]
+
+  KeycloakRole:
+    Type: AWS::IAM::Role
+    Condition: UseKeycloak
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      # SSM, read access to this stack's deploy artifacts and its own log group only.
+      # Keycloak calls no other AWS API: its secrets are generated on the host and go
+      # into HashiCorp Vault, not into any AWS service.
+      Policies:
+        # Deploy artifacts: a ReadOnly session on this stack's artifacts directory
+        # bucket only (scripts/artifacts.py; each file's SHA-256 is checked on the host).
+        - PolicyName: deploy-artifacts-read
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadOnlySessionOnDeployArtifacts
+                Effect: Allow
+                Action: s3express:CreateSession
+                Resource: !GetAtt ArtifactsBucket.Arn
+                Condition:
+                  StringEquals:
+                    s3express:SessionMode: ReadOnly
+        - PolicyName: ssm-session-manager
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: SSMSessionManager
+                Effect: Allow
+                Action:
+                  - ssm:UpdateInstanceInformation
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                  - ec2messages:AcknowledgeMessage
+                  - ec2messages:DeleteMessage
+                  - ec2messages:FailMessage
+                  - ec2messages:GetEndpoint
+                  - ec2messages:GetMessages
+                  - ec2messages:SendReply
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+        # Lets the host ship its own logs to CloudWatch Logs, scoped to its own log
+        # group (the ARN pins the Region). The same actions as the NAT host has.
+        - PolicyName: cloudwatch-logs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ShipOwnLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource: !Sub
+                  'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/${AWS::StackName}/keycloak/*'
+      Tags:
+        - { Key: Environment, Value: !Ref Environment }
+        - { Key: Project, Value: pii-firewall }
+
+  KeycloakInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Condition: UseKeycloak
+    Properties:
+      Roles: [!Ref KeycloakRole]
+
+  # =========================================================================
+  # EC2 - private-subnet compute tier (encrypted EBS, no public IP)
+  # =========================================================================
+  BackendInstance:
+    Type: AWS::EC2::Instance
+    # UserData starts with 'dnf update -y' under 'set -e', so outbound internet has
+    # to work before it runs. Depending on the ROUTE rather than on either NAT gets
+    # that in both modes without a conditional DependsOn (which CloudFormation
+    # rejects outright): the route Refs whichever NAT the mode created, and in
+    # local-zone mode that NAT is not CREATE_COMPLETE until its signal says
+    # forwarding is up.
+    DependsOn: PrivateDefaultRoute
+    Properties:
+      InstanceType: !Ref BackendInstanceType
+      ImageId: !Ref LatestAmiId
+      SubnetId: !Ref PrivateSubnetA
+      SecurityGroupIds: [!Ref BackendSecurityGroup]
+      IamInstanceProfile: !Ref BackendInstanceProfile
+      DisableApiTermination: !If [IsProd, true, false]
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 50
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: true
+        # The LUKS data volume is part of the instance (see DATA VOLUMES below), so
+        # a replaced host gets its own new, blank volume.
+        - DeviceName: /dev/sdf
+          Ebs:
+            VolumeSize: 20
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: true
+      # Fn::Sub with a variable map so the rendered text is BYTE-IDENTICAL to the
+      # pre-Keycloak template in cognito mode (a changed UserData stops and starts
+      # the instance on a stack update). In keycloak mode the Cognito ids do not
+      # exist: the variables carry a placeholder that the bootstrap app below cannot
+      # verify a token against (it fails closed with a 302), IDP_PROVIDER=keycloak is
+      # appended, and scripts/deploy.py replaces the COGNITO_* lines with the OIDC_*
+      # settings over SSM before the full app starts.
+      UserData:
+        Fn::Base64: !Sub
+          - |
+            #!/bin/bash
+            set -euo pipefail
+            dnf update -y
+            echo "role=backend-orchestrator phase=1" > /etc/pii-firewall-role
+
+            # -------------------------------------------------------------------
+            # Application environment file. Consumed by the FastAPI app
+            # (src/orchestrator/app.py -> load_settings()) via the systemd unit's
+            # EnvironmentFile= directive below, so every variable is present in the
+            # process environment on boot. All values are resolved from other stack
+            # resources at deploy time. Setting COGNITO_USER_POOL_ID +
+            # COGNITO_CLIENT_ID + COGNITO_DOMAIN together ACTIVATES the app-layer
+            # Cognito JWT middleware (defense-in-depth on top of the ALB's
+            # authenticate-cognito action). COGNITO_DOMAIN is the bare hosted-UI
+            # host (no scheme); the app prepends https:// itself.
+            # -------------------------------------------------------------------
+            cat > /etc/pii-firewall.env <<'PIIFW_ENV'
+            AWS_REGION=${AWS::Region}
+            DOCUMENTS_BUCKET=${DocumentsBucket}
+            BEDROCK_MODEL_ID=eu.anthropic.claude-opus-4-8
+            BEDROCK_GUARDRAIL_ID=${Guardrail.GuardrailId}
+            # Document OCR for pages with no PDF text layer (the PaddleOCR service on
+            # the PII-Detection host). Turkish first: this system exists for Turkish
+            # paperwork. Set OCR_ENABLED=0 to turn the text path off entirely (a
+            # scanned page then yields no text PII at all).
+            OCR_ENABLED=1
+            OCR_LANGUAGES=tr,en
+            COGNITO_USER_POOL_ID=${CognitoUserPool}
+            COGNITO_CLIENT_ID=${CognitoUserPoolClient}
+            COGNITO_DOMAIN=${CognitoUserPoolDomain}.auth.${AWS::Region}.amazoncognito.com
+            # The ALB is the public entry point, so its DNS name is the redirect origin.
+            COGNITO_REDIRECT_URI=https://${ApplicationLoadBalancer.DNSName}/oauth2/idpresponse
+            EXPECTED_ALB_ARN=${ApplicationLoadBalancer}
+            # Machine-to-machine app client. The Backend exchanges its secret for a
+            # short-lived Cognito access token on every internal hop - to the GLiNER,
+            # OCR and vision auth middleware (scope pii-firewall/inference) and to the
+            # Vault JWT login (scope pii-firewall/vault), which also issues its
+            # PostgreSQL credentials.
+            # No client secret is written anywhere on this host: the app fetches both
+            # client secrets at startup with cognito-idp:DescribeUserPoolClient (see
+            # BackendRole) and holds them in memory only.
+            COGNITO_M2M_CLIENT_ID=${CognitoM2MClient}
+            # SNS topic for admin alerts (metadata only); reached via the SNS VPC endpoint.
+            ADMIN_ALERT_TOPIC_ARN=${AdminAlertTopic}${IdpModeLines}
+            # The Layer 1 tokenization key is NOT configured here. It lives in
+            # HashiCorp Vault on the Vault host (kv/pii-firewall/hmac, generated there
+            # by scripts/vault/vault-setup.sh); the app reads it at startup into memory
+            # and refuses to start without a valid one. scripts/deploy.py adds
+            # VAULT_ADDR/VAULT_CACERT to this file once Vault is up.
+            PIIFW_ENV
+            chmod 600 /etc/pii-firewall.env
+
+            # -------------------------------------------------------------------
+            # Application runtime + bootstrap source. Install Python 3.12 and a venv
+            # at /opt/pii-firewall/venv, then inline a MINIMAL orchestrator
+            # (scripts/deploy.py step 7 installs the full app). The inlined app is
+            # only large enough to prove the deploy path end to end:
+            # uvicorn answers on :8000, GET /health returns 200 for the ALB health
+            # check, and the Cognito app-layer middleware 302-redirects any request
+            # lacking a valid token to the hosted-UI login.
+            # -------------------------------------------------------------------
+            dnf install -y python3.12 python3.12-pip
+            mkdir -p /opt/pii-firewall/backend
+            python3.12 -m venv /opt/pii-firewall/venv
+
+            # Python dependencies (pulled from PyPI through the NAT instance).
+            /opt/pii-firewall/venv/bin/pip install fastapi uvicorn boto3 python-multipart Pillow PyMuPDF pyjwt cryptography
+
+            # Source files, inlined via quoted heredocs so neither the shell nor
+            # CloudFormation Fn::Sub expands anything inside them.
+            mkdir -p /opt/pii-firewall/backend/orchestrator /opt/pii-firewall/backend/config
+            touch /opt/pii-firewall/backend/orchestrator/__init__.py
+
+            cat > /opt/pii-firewall/backend/orchestrator/app.py <<'PYEOF'
+            """PII Firewall orchestrator - bootstrap (minimal, inlined via UserData).
+
+            Proves the deploy path: uvicorn serves :8000, GET /health returns 200 for the
+            ALB target-group health check, and the Cognito app-layer middleware answers any
+            other request lacking a valid token with a 302 to the hosted-UI login.
+            scripts/deploy.py replaces this bootstrap with the full orchestrator.
+            """
+            from __future__ import annotations
+
+            import logging
+            import os
+            import re
+            import threading
+            import urllib.request
+            from typing import Any, Dict, Optional
+            from urllib.parse import urlencode
+
+            import jwt
+            from fastapi import FastAPI, Request
+            from fastapi.responses import RedirectResponse
+
+            logger = logging.getLogger("pii_firewall.orchestrator")
+
+            REGION = os.environ.get("BEDROCK_REGION") or os.environ.get("AWS_REGION") or "eu-central-1"
+            USER_POOL_ID = os.environ.get("COGNITO_USER_POOL_ID")
+            CLIENT_ID = os.environ.get("COGNITO_CLIENT_ID")
+            DOMAIN = os.environ.get("COGNITO_DOMAIN")
+            REDIRECT_URI = os.environ.get("COGNITO_REDIRECT_URI")
+            EXPECTED_ALB_ARN = os.environ.get("EXPECTED_ALB_ARN")
+
+
+            class AuthError(Exception):
+                """Raised when a request cannot be authenticated at the application layer."""
+
+
+            class CognitoAuthenticator:
+                """Verifies Cognito Bearer tokens (RS256) and ALB x-amzn-oidc-data JWTs (ES256)."""
+
+                _KID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+                _REGION_RE = re.compile(r"^[a-z0-9-]+$")
+
+                def __init__(self, region, user_pool_id, client_id, domain, redirect_uri, expected_alb_arn=None):
+                    self.region = region
+                    self.client_id = client_id
+                    self.domain = domain
+                    self.redirect_uri = redirect_uri
+                    self.expected_alb_arn = expected_alb_arn
+                    self.issuer = f"https://cognito-idp.{region}.amazonaws.com/{user_pool_id}"
+                    self._jwks = jwt.PyJWKClient(f"{self.issuer}/.well-known/jwks.json", cache_keys=True, lifespan=3600)
+                    self._alb_keys: Dict[str, str] = {}
+                    self._alb_lock = threading.Lock()
+
+                def login_url(self) -> str:
+                    params = {"response_type": "code", "client_id": self.client_id, "redirect_uri": self.redirect_uri or "", "scope": "openid email profile"}
+                    return f"https://{self.domain}/oauth2/authorize?{urlencode(params)}"
+
+                def authenticate(self, authorization: Optional[str], oidc_data: Optional[str]) -> Dict[str, Any]:
+                    if oidc_data:
+                        return self._verify_alb(oidc_data)
+                    if authorization and authorization.startswith("Bearer "):
+                        token = authorization.split(" ", 1)[1].strip()
+                        if token:
+                            return self._verify_bearer(token)
+                    raise AuthError("no Authorization bearer token or x-amzn-oidc-data header")
+
+                def _verify_bearer(self, token: str) -> Dict[str, Any]:
+                    try:
+                        key = self._jwks.get_signing_key_from_jwt(token).key
+                        claims = jwt.decode(token, key, algorithms=["RS256"], issuer=self.issuer, options={"verify_aud": False, "require": ["exp", "iss"]})
+                    except Exception as exc:
+                        raise AuthError(f"invalid Cognito token: {exc}") from exc
+                    if self.client_id not in (claims.get("aud"), claims.get("client_id")):
+                        raise AuthError("Cognito token audience/client_id mismatch")
+                    return claims
+
+                def _verify_alb(self, token: str) -> Dict[str, Any]:
+                    try:
+                        header = jwt.get_unverified_header(token)
+                    except Exception as exc:
+                        raise AuthError(f"malformed x-amzn-oidc-data: {exc}") from exc
+                    kid = header.get("kid", "")
+                    if not self._KID_RE.match(kid):
+                        raise AuthError("x-amzn-oidc-data: missing or invalid key id")
+                    if self.expected_alb_arn and header.get("signer") != self.expected_alb_arn:
+                        raise AuthError("x-amzn-oidc-data: signer mismatch")
+                    try:
+                        claims = jwt.decode(token, self._alb_key(kid), algorithms=["ES256"], options={"require": ["exp"]})
+                    except Exception as exc:
+                        raise AuthError(f"invalid x-amzn-oidc-data signature: {exc}") from exc
+                    return claims
+
+                def _alb_key(self, kid: str) -> str:
+                    with self._alb_lock:
+                        cached = self._alb_keys.get(kid)
+                    if cached is not None:
+                        return cached
+                    if not self._REGION_RE.match(self.region):
+                        raise AuthError("invalid region for ALB public-key lookup")
+                    url = f"https://public-keys.auth.elb.{self.region}.amazonaws.com/{kid}"
+                    try:
+                        with urllib.request.urlopen(urllib.request.Request(url, method="GET"), timeout=3) as resp:
+                            pem = resp.read().decode("utf-8")
+                    except Exception as exc:
+                        raise AuthError(f"could not fetch ALB public key: {exc}") from exc
+                    with self._alb_lock:
+                        self._alb_keys[kid] = pem
+                    return pem
+
+
+            def _build_authenticator() -> Optional[CognitoAuthenticator]:
+                if not (USER_POOL_ID and CLIENT_ID and DOMAIN):
+                    return None
+                return CognitoAuthenticator(REGION, USER_POOL_ID, CLIENT_ID, DOMAIN, REDIRECT_URI, EXPECTED_ALB_ARN)
+
+
+            authenticator = _build_authenticator()
+            app = FastAPI(title="PII Firewall Orchestrator", version="0.1.0-bootstrap")
+
+
+            @app.middleware("http")
+            async def enforce_cognito_auth(request: Request, call_next):
+                if request.method == "GET" and request.url.path == "/health":
+                    return await call_next(request)
+                if authenticator is None:
+                    return await call_next(request)
+                try:
+                    request.state.auth_claims = authenticator.authenticate(
+                        request.headers.get("authorization"),
+                        request.headers.get("x-amzn-oidc-data"),
+                    )
+                except AuthError as exc:
+                    logger.warning("BLOCKED unauthenticated request path=%s reason=%s", request.url.path, exc)
+                    return RedirectResponse(url=authenticator.login_url(), status_code=302)
+                return await call_next(request)
+
+
+            @app.get("/health")
+            def health() -> Dict[str, str]:
+                return {"status": "ok"}
+
+
+            @app.post("/chat")
+            def chat() -> Dict[str, str]:
+                return {"message": "PII Firewall operational"}
+            PYEOF
+
+            cat > /opt/pii-firewall/backend/config/system_prompt.txt <<'PROMPTEOF'
+            PII Firewall - bootstrap placeholder system prompt.
+            scripts/deploy.py installs the full prompt with the orchestrator.
+            PROMPTEOF
+
+            # -------------------------------------------------------------------
+            # systemd unit for the uvicorn service. EnvironmentFile= loads the env
+            # file written above so the app sees every variable on boot;
+            # WorkingDirectory + ExecStart point at the venv and source installed
+            # above, so uvicorn starts the app automatically on every boot.
+            # -------------------------------------------------------------------
+            cat > /etc/systemd/system/pii-firewall.service <<'PIIFW_UNIT'
+            [Unit]
+            Description=PII Firewall Backend Orchestrator (FastAPI/uvicorn)
+            After=network-online.target
+            Wants=network-online.target
+
+            [Service]
+            Type=simple
+            EnvironmentFile=/etc/pii-firewall.env
+            WorkingDirectory=/opt/pii-firewall/backend
+            ExecStart=/opt/pii-firewall/venv/bin/uvicorn orchestrator.app:app --host 0.0.0.0 --port 8000
+            Restart=always
+            RestartSec=5
+
+            [Install]
+            WantedBy=multi-user.target
+            PIIFW_UNIT
+            chmod 644 /etc/systemd/system/pii-firewall.service
+
+            systemctl daemon-reload
+            systemctl enable --now pii-firewall.service
+          - CognitoUserPool: !If [UseCognito, !Ref CognitoUserPool, none-keycloak-mode]
+            CognitoUserPoolClient: !If [UseCognito, !Ref CognitoUserPoolClient, none-keycloak-mode]
+            CognitoUserPoolDomain: !If [UseCognito, !Ref CognitoUserPoolDomain, none-keycloak-mode]
+            CognitoM2MClient: !If [UseCognito, !Ref CognitoM2MClient, none-keycloak-mode]
+            IdpModeLines: !If [UseCognito, '', "\nIDP_PROVIDER=keycloak"]
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-backend-${Environment}' }
+        - { Key: Role, Value: backend-orchestrator }
+        - { Key: Environment, Value: !Ref Environment }
+
+  # No LUKS data volume on this host: it holds model weights only, no PII at rest
+  # (see DATA VOLUMES below).
+  PIIDetectionInstance:
+    Type: AWS::EC2::Instance
+    # See BackendInstance: the route is the mode-independent "NAT is ready" gate.
+    DependsOn: PrivateDefaultRoute
+    Properties:
+      InstanceType: !Ref PIIDetectionInstanceType
+      ImageId: !Ref LatestAmiId
+      SubnetId: !Ref PrivateSubnetA
+      SecurityGroupIds: [!Ref PIIDetectionSecurityGroup]
+      IamInstanceProfile: !Ref PIIDetectionInstanceProfile
+      DisableApiTermination: !If [IsProd, true, false]
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 150   # room for the GLiNER ONNX model weights + HF cache
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: true
+      # Variable-map Fn::Sub: renders byte-identically in cognito mode (see
+      # BackendInstance). In keycloak mode the placeholders make the middleware's
+      # boot-time config verify nothing; step 8 rewrites it for the Keycloak issuer.
+      UserData:
+        Fn::Base64: !Sub
+          - |
+            #!/bin/bash
+            set -euo pipefail
+            dnf update -y
+            echo "role=pii-detection phase=1" > /etc/pii-firewall-role
+
+            # -------------------------------------------------------------------
+            # Inference-tier auth contract.
+            # The real GLiNER server listens on 127.0.0.1:8001 (localhost only); the
+            # reusable auth middleware (src/auth_middleware.py) listens on :8000 - the
+            # port this instance's security group exposes to the Backend. The
+            # middleware requires a verified Cognito RS256 token on EVERY request - a
+            # user token for the browser path, or the Backend's machine-to-machine
+            # access token carrying the pii-firewall/inference scope - and
+            # 302-redirects anything else to the Cognito hosted UI, so the model has no
+            # unauthenticated network path. There is no shared-key credential.
+            #
+            # This UserData only pre-writes the middleware env file (so the unit can
+            # start the moment the code is present). The middleware itself
+            # (auth_middleware.py + venv + systemd unit + the GLiNER->8001 flip) is
+            # delivered by scripts/inference-auth/install.sh via SSM - mirroring how
+            # scripts/deploy.py delivers the Backend app (UserData stays minimal).
+            # -------------------------------------------------------------------
+            cat > /etc/pii-firewall-auth.env <<'PIIFW_AUTH_ENV'
+            LISTEN_HOST=0.0.0.0
+            LISTEN_PORT=8000
+            BACKEND_URL=http://127.0.0.1:8001
+            COGNITO_REGION=${AWS::Region}
+            COGNITO_USER_POOL_ID=${CognitoUserPool}
+            COGNITO_CLIENT_ID=${CognitoUserPoolClient}
+            COGNITO_DOMAIN=${CognitoUserPoolDomain}.auth.${AWS::Region}.amazoncognito.com
+            COGNITO_M2M_CLIENT_ID=${CognitoM2MClient}
+            COGNITO_M2M_SCOPE=pii-firewall/inference
+            PROXY_TIMEOUT=300
+            JWKS_TTL=3600
+            PUBLIC_PATHS=
+            LOG_LEVEL=INFO
+            PIIFW_AUTH_ENV
+            chmod 600 /etc/pii-firewall-auth.env
+            # Bootstrap placeholder: the GLiNER ONNX inference server (CPU) on
+            # 127.0.0.1:8001, fronted by the auth middleware on :8000 (see above).
+          - CognitoUserPool: !If [UseCognito, !Ref CognitoUserPool, none-keycloak-mode]
+            CognitoUserPoolClient: !If [UseCognito, !Ref CognitoUserPoolClient, none-keycloak-mode]
+            CognitoUserPoolDomain: !If [UseCognito, !Ref CognitoUserPoolDomain, none-keycloak-mode]
+            CognitoM2MClient: !If [UseCognito, !Ref CognitoM2MClient, none-keycloak-mode]
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-piidetect-${Environment}' }
+        - { Key: Role, Value: pii-detection }
+        - { Key: Environment, Value: !Ref Environment }
+
+  VaultInstance:
+    Type: AWS::EC2::Instance
+    # See BackendInstance: the route is the mode-independent "NAT is ready" gate.
+    DependsOn: PrivateDefaultRoute
+    Properties:
+      InstanceType: !Ref VaultInstanceType
+      ImageId: !Ref LatestAmiId
+      SubnetId: !Ref PrivateSubnetA
+      SecurityGroupIds: [!Ref VaultSecurityGroup]
+      IamInstanceProfile: !Ref VaultInstanceProfile
+      DisableApiTermination: !If [IsProd, true, false]
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 30
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: true
+        # The LUKS data volume is part of the instance (see DATA VOLUMES below), so
+        # a replaced host gets its own new, blank volume.
+        - DeviceName: /dev/sdf
+          Ebs:
+            VolumeSize: 20
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: true
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          dnf update -y
+          echo "role=vault-keycloak phase=1" > /etc/pii-firewall-role
+          # Bootstrap placeholder: HashiCorp Vault (:8200, HMAC tokenization) + Keycloak (:8443).
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-vault-${Environment}' }
+        - { Key: Role, Value: vault-keycloak }
+        - { Key: Environment, Value: !Ref Environment }
+
+
+  # Self-managed Keycloak (IdentityProvider=keycloak only). The OFFICIAL Keycloak
+  # release (pinned version, SHA-256 checked) on Amazon Corretto 21 with a
+  # PostgreSQL bound to 127.0.0.1 on the same host, installed and configured by
+  # scripts/keycloak/keycloak-setup.sh over SSM - not the Bitnami Marketplace AMI,
+  # which needs a manual Marketplace subscription per account. UserData stays a
+  # placeholder: nothing secret is generated before the deploy script runs.
+  KeycloakInstance:
+    Type: AWS::EC2::Instance
+    Condition: UseKeycloak
+    # See BackendInstance: the route is the mode-independent "NAT is ready" gate.
+    DependsOn: PrivateDefaultRoute
+    Properties:
+      InstanceType: !Ref KeycloakInstanceType
+      ImageId: !Ref LatestAmiId
+      SubnetId: !Ref PrivateSubnetA
+      SecurityGroupIds: [!Ref KeycloakSecurityGroup]
+      IamInstanceProfile: !Ref KeycloakInstanceProfile
+      DisableApiTermination: !If [IsProd, true, false]
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: 30
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: true
+        # The LUKS data volume is part of the instance (see DATA VOLUMES below), so
+        # a replaced host gets its own new, blank volume.
+        - DeviceName: /dev/sdf
+          Ebs:
+            VolumeSize: 20
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: true
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -euo pipefail
+          dnf update -y
+          echo "role=keycloak phase=1" > /etc/pii-firewall-role
+          # Keycloak is installed by scripts/deploy.py (scripts/keycloak/keycloak-setup.sh).
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-keycloak-${Environment}' }
+        - { Key: Role, Value: keycloak }
+        - { Key: Environment, Value: !Ref Environment }
+
+  # =========================================================================
+  # DATA VOLUMES - LUKS2/dm-crypt on top of EBS encryption
+  # =========================================================================
+  # Each data volume is the SECOND block device mapping (/dev/sdf) of its instance,
+  # with DeleteOnTermination: the Backend (/var/lib/pii-firewall), the Vault host
+  # (/var/lib/pgsql) and, in keycloak mode, the Keycloak host (/var/lib/pgsql).
+  #
+  # Why not a separate AWS::EC2::Volume + AWS::EC2::VolumeAttachment: CloudFormation
+  # replaces a resource by creating the new one before deleting the old one, so on
+  # every host replacement (a new AL2023 AMI, a UserData change) a new attachment
+  # would try to attach the SAME volume to the new instance while it is still
+  # attached to the old one, and the update would fail ("vol-... is already attached
+  # to an instance"). With the volume inside the instance, a replaced host
+  # simply gets a new blank volume and the deploy's LUKS step formats it (a fresh
+  # database and token map after a replacement is accepted). The unit tests forbid
+  # both resource types in this template.
+  #
+  # Each data volume is opened at boot by pii-firewall-luks@<name>.service
+  # (scripts/luks/luks-volume.sh) with a key read from HashiCorp Vault
+  # (kv/pii-firewall/luks/<host-role>) and piped to `cryptsetup open --key-file=-`,
+  # so the key never touches disk. Without Vault the volume stays locked and the
+  # service that needs it does not start (fail closed). scripts/deploy.py formats a
+  # blank volume (LUKS2, aes-xts-plain64, argon2id) the first time; it never
+  # formats a volume that already carries any signature.
+  #
+  # `Encrypted: true` stays on: LUKS is the in-zone layer whose key is held in
+  # Vault in the Local Zone; EBS encryption (AWS-managed KMS key) is kept underneath
+  # because the account's scanners require it on every volume.
+  #
+  # What is NOT on a LUKS volume, and why:
+  #   - Vault's own Raft data (/opt/vault/data on the Vault host's root volume):
+  #     Vault cannot hold the key that unlocks its own storage. Raft data is
+  #     protected by Vault's barrier encryption (AES-256-GCM) instead.
+  #   - The PII-Detection and Gemma-VL hosts: they hold model weights only and keep
+  #     no PII at rest, so they have no data volume.
+
+  # =========================================================================
+  # AMAZON COGNITO - the user pool behind both authentication paths
+  # availability-zone mode: the ALB runs authenticate-cognito, so it requires a
+  # valid Cognito session and redirects anything without one to the hosted UI.
+  # local-zone mode: a Local Zone ALB cannot run that action, so the SAME pool is
+  # used by the app-layer middleware instead - it verifies Cognito Bearer tokens and
+  # redirects browsers to this pool's hosted UI. Either way this is the only
+  # user-facing authentication path into the system, since no EC2 instance is
+  # reachable from the internet.
+  # =========================================================================
+  CognitoUserPool:
+    Condition: UseCognito
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !If
+        - IsLegacyStackName
+        - !Sub 'pii-firewall-users-${Environment}'
+        - !Sub '${AWS::StackName}-users'
+      # Sign in with email; auto-verify it (Cognito emails a verification code).
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      # Prototype: no open self-service sign-up - users are provisioned by an admin.
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      DeletionProtection: !If [IsProd, ACTIVE, INACTIVE]
+      MfaConfiguration: 'OFF'
+      EmailConfiguration:
+        EmailSendingAccount: COGNITO_DEFAULT
+      VerificationMessageTemplate:
+        DefaultEmailOption: CONFIRM_WITH_CODE
+        EmailSubject: 'PII Firewall - verify your email'
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+          TemporaryPasswordValidityDays: 7
+      UserPoolTags:
+        Name: !If
+          - IsLegacyStackName
+          - !Sub 'pii-firewall-userpool-${Environment}'
+          - !Sub '${AWS::StackName}-userpool'
+        Environment: !Ref Environment
+        Project: pii-firewall
+
+  # Members may use the admin console (/admin, /admin/*). The app checks the
+  # cognito:groups claim of the verified token for this exact name
+  # (backend/orchestrator/app.py DEFAULT_ADMIN_GROUP); scripts/deploy.py adds the
+  # test user. Users who are not members get 403 from every admin endpoint.
+  CognitoAdminGroup:
+    Condition: UseCognito
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: pii-firewall-admins
+      Description: PII Firewall administrators (admin console access).
+      UserPoolId: !Ref CognitoUserPool
+      Precedence: 0
+
+  # Hosted-UI domain. Login page: https://<domain>.auth.<region>.amazoncognito.com
+  # The prefix must be globally unique; the account ID keeps it collision-free.
+  CognitoUserPoolDomain:
+    Condition: UseCognito
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref CognitoUserPool
+      Domain: !If
+        - IsLegacyStackName
+        - !Sub 'pii-firewall-${Environment}-${AWS::AccountId}'
+        - !Sub '${AWS::StackName}-${AWS::AccountId}'
+
+  # App client used by the ALB. GenerateSecret MUST be true: the ALB drives the
+  # OIDC authorization-code flow and requires the client secret.
+  CognitoUserPoolClient:
+    Condition: UseCognito
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !If
+        - IsLegacyStackName
+        - !Sub 'pii-firewall-alb-${Environment}'
+        - !Sub '${AWS::StackName}-alb'
+      UserPoolId: !Ref CognitoUserPool
+      GenerateSecret: true
+      SupportedIdentityProviders: [COGNITO]
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email, profile]
+      # The ALB is the entry point, so its own DNS name is the callback origin.
+      CallbackURLs:
+        - !Sub 'https://${ApplicationLoadBalancer.DNSName}/oauth2/idpresponse'
+      LogoutURLs:
+        - !Sub 'https://${ApplicationLoadBalancer.DNSName}/'
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      AccessTokenValidity: 60
+      IdTokenValidity: 60
+      RefreshTokenValidity: 1
+      TokenValidityUnits:
+        AccessToken: minutes
+        IdToken: minutes
+        RefreshToken: days
+      PreventUserExistenceErrors: ENABLED
+
+  # OAuth resource server: names the internal hops as scopes so a token is
+  # least-privileged per hop. A token minted for `inference` cannot log in to Vault,
+  # and vice versa.
+  CognitoResourceServer:
+    Condition: UseCognito
+    Type: AWS::Cognito::UserPoolResourceServer
+    Properties:
+      UserPoolId: !Ref CognitoUserPool
+      # Scope strings are "<Identifier>/<ScopeName>", e.g. pii-firewall/inference.
+      # backend/auth_middleware.py and scripts/vault/vault-setup.sh pin these literals.
+      Identifier: pii-firewall
+      Name: PII Firewall internal services
+      Scopes:
+        - ScopeName: inference
+          ScopeDescription: Call the GLiNER / OCR / vision inference auth middleware.
+        # HashiCorp Vault's JWT auth role (scripts/vault/vault-setup.sh) requires this
+        # exact scope and the M2M client id; it is the only way into Vault on :8200.
+        - ScopeName: vault
+          ScopeDescription: Log in to HashiCorp Vault (token map, keys, database credentials).
+
+  # App client the BACKEND uses for service-to-service calls. GenerateSecret MUST be
+  # true: client_credentials has no user to authenticate, so the client secret IS the
+  # credential, and it is held only in the Backend's memory (the app reads it at
+  # startup with cognito-idp:DescribeUserPoolClient under BackendRole; it is never
+  # written to disk, UserData or an SSM command).
+  #
+  # This client has NO callback URLs and no user auth flows on purpose - it can never
+  # be used to log a human in, only to request a scoped access token.
+  CognitoM2MClient:
+    Condition: UseCognito
+    Type: AWS::Cognito::UserPoolClient
+    # The scopes below do not exist until the resource server does.
+    DependsOn: CognitoResourceServer
+    Properties:
+      ClientName: !If
+        - IsLegacyStackName
+        - !Sub 'pii-firewall-m2m-${Environment}'
+        - !Sub '${AWS::StackName}-m2m'
+      UserPoolId: !Ref CognitoUserPool
+      GenerateSecret: true
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [client_credentials]
+      AllowedOAuthScopes:
+        - pii-firewall/inference
+        - pii-firewall/vault
+      SupportedIdentityProviders: [COGNITO]
+      # One hour, matching the user-facing client. cognito_m2m.py renews two minutes
+      # early, so a token is never presented within its last 120 seconds.
+      AccessTokenValidity: 60
+      TokenValidityUnits:
+        AccessToken: minutes
+      PreventUserExistenceErrors: ENABLED
+
+  # =========================================================================
+  # APPLICATION LOAD BALANCER (the public entry point)
+  # -> Backend Orchestrator
+  # =========================================================================
+  ApplicationLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Metadata:
+      # cfn-lint E3680 requires at least two ALB subnets. A Local Zone load balancer
+      # uses one subnet in its zone - AWS's own example creates one with a single
+      # --subnets value
+      # (https://docs.aws.amazon.com/prescriptive-guidance/latest/hybrid-cloud-best-practices/infrastructure-mgmt.html)
+      # - and the Istanbul Local Zone has exactly one zone. A second subnet in a
+      # Region Availability Zone is not allowed, because all ALB subnets must be in
+      # zones of the same type. The rule cannot be met, so it is waived here.
+      cfn-lint:
+        config:
+          ignore_checks: [E3680]
+    Properties:
+      Name: !If
+        - IsLegacyStackName
+        - !Sub 'pii-fw-alb-${Environment}'
+        - !Sub '${AWS::StackName}-alb'
+      Type: application
+      Scheme: internet-facing
+      IpAddressType: ipv4
+      SecurityGroups: [!Ref AlbSecurityGroup]
+      # local-zone: one subnet, in the Local Zone. Elastic Load Balancing rejects a
+      # mix of zone types ("you can't enable both an Availability Zone and a Local
+      # Zone") and the >=2 subnet minimum applies only to Availability Zone subnets,
+      # so for a Local Zone load balancer this is the whole list. Putting the ALB in
+      # the Region instead would send every request through Frankfurt before reaching
+      # a backend that exists to keep the data in Türkiye.
+      # availability-zone: two subnets in two AZs, the ELB minimum.
+      Subnets:
+        - !Ref PublicSubnetA
+      # Access logs are off: an ALB can deliver its access logs only to an S3 bucket in
+      # the Region, which is outside the Local Zone. A deployment that needs request
+      # logs inside the Local Zone can add a request logger on the Backend that writes
+      # one record per request (time, client IP, method, path, status, latency; never
+      # request bodies, token-bearing headers or PII) to an S3 directory bucket in the
+      # same Local Zone.
+      LoadBalancerAttributes:
+        # Cross-zone load balancing is always ON for an Application Load Balancer and
+        # cannot be set at this level; the switch lives on the target group below,
+        # where it is set explicitly rather than left to the default.
+        - { Key: idle_timeout.timeout_seconds, Value: '300' }
+        - { Key: routing.http.drop_invalid_header_fields.enabled, Value: 'true' }
+        - { Key: deletion_protection.enabled, Value: !If [IsProd, 'true', 'false'] }
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-alb-${Environment}' }
+        - { Key: Environment, Value: !Ref Environment }
+
+  BackendTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !If
+        - IsLegacyStackName
+        - !Sub 'pii-fw-backend-${Environment}'
+        - !Sub '${AWS::StackName}-backend'
+      VpcId: !Ref VPC
+      TargetType: instance
+      Protocol: HTTP
+      Port: 8000
+      HealthCheckEnabled: true
+      HealthCheckProtocol: HTTP
+      HealthCheckPath: /health   # FastAPI should expose GET /health
+      HealthCheckPort: traffic-port
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      Matcher: { HttpCode: '200' }
+      TargetGroupAttributes:
+        # Stated explicitly rather than inherited. For an Application Load Balancer
+        # cross-zone distribution is fixed ON at the load balancer and can only be
+        # expressed here, and in local-zone mode there is exactly one zone to
+        # distribute across - a Local Zone ALB cannot span zones at all (ELB refuses
+        # to mix zone types, and this Local Zone has one zone). So single-zone is a
+        # property of the deployment target, not a missing setting; in
+        # availability-zone mode the same load balancer spans two AZs.
+        - { Key: load_balancing.cross_zone.enabled, Value: 'true' }
+        - { Key: deregistration_delay.timeout_seconds, Value: '30' }
+      Targets:
+        - Id: !Ref BackendInstance
+          Port: 8000
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-tg-${Environment}' }
+
+  HttpsListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ApplicationLoadBalancer
+      Port: 443
+      Protocol: HTTPS
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      Certificates:
+        - CertificateArn: !Ref CertificateArn
+      # The ALB is the entry point.
+      #
+      # WHERE AUTHENTICATION HAPPENS, BY MODE. A Local Zone Application Load
+      # Balancer rejects the action outright - "The action type
+      # 'authenticate-cognito' is not valid with this Local Zone Application Load
+      # Balancer" - so in local-zone mode the listener is a plain L7 forwarder and
+      # the ONLY gate is the app-layer Cognito middleware in
+      # backend/orchestrator/app.py, which the Backend UserData arms by setting
+      # COGNITO_USER_POOL_ID + COGNITO_CLIENT_ID + COGNITO_DOMAIN. That middleware
+      # fails closed (302 to the hosted UI for browsers, 401 for token callers), so
+      # dropping the ALB action does not open the app up - but it does move a
+      # security control from managed infrastructure into our own code, where a code
+      # error or a missing env var is the difference between authenticated and open.
+      # Treat those three variables as load-bearing config in this mode.
+      #
+      # In availability-zone mode nothing changes: action 1 enforces a valid Cognito
+      # session and redirects to the hosted UI when absent, action 2 forwards to the
+      # Backend target group, and the app-layer middleware stays defense-in-depth.
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref BackendTargetGroup
+
+  # API auth rule: authenticate these paths with Cognito ONLY IF the caller
+  # already has an ALB session; otherwise forward the request unchanged so the
+  # backend can authenticate it itself. (Despite its logical id, the rule makes ALB
+  # auth OPTIONAL for these paths; it does not skip it.)
+  #
+  # WHY OnUnauthenticatedRequest: allow -- one rule serves two callers:
+  #   * The ALB-served chat UI (GET /, "Option B") calls these paths SAME-ORIGIN,
+  #     so the browser carries the ALB session cookie. The ALB authenticates it
+  #     and injects the signed x-amzn-oidc-data header, which the app verifies.
+  #     The default action's OnUnauthenticatedRequest: authenticate cannot be
+  #     used here -- it would 302 a fetch() that momentarily lacks the cookie,
+  #     and a browser fetch() cannot follow a cross-origin login redirect.
+  #   * Programmatic clients (and the e2e suite) call these paths with a Cognito
+  #     *Bearer token* and no ALB session cookie. `allow` forwards them unchanged
+  #     (the Authorization header is preserved), and the app-layer Cognito JWT
+  #     middleware in src/orchestrator/app.py validates the RS256 token. An
+  #     unauthenticated CORS preflight (OPTIONS) is likewise forwarded, so the
+  #     backend CORSMiddleware answers it instead of the ALB 302'ing it.
+  #
+  # SECURITY NOTE: auth is still REQUIRED. Enforcement is either at the ALB (valid
+  # session cookie -> x-amzn-oidc-data) or in the app (valid Bearer). A request
+  # with NEITHER is forwarded to the backend, which 302-redirects it to the
+  # Cognito hosted UI (GET /health is the sole unauthenticated path). All OTHER
+  # paths (e.g. GET /) fall through to the default authenticate-cognito action.
+  ApiBypassAuthListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref HttpsListener
+      Priority: 10
+      # The condition matches on path-pattern only. It DELIBERATELY omits any
+      # http-request-method condition, so the rule matches EVERY method for these
+      # paths -- including the browser's unauthenticated CORS preflight (OPTIONS).
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - /health
+              - /chat
+              - /upload
+              - /upload/*
+              - /admin/*
+      # A plain forward: there is no ALB session to find and no authenticate-cognito
+      # action available on a Local Zone load balancer, so every caller on these paths
+      # is authenticated by the app. The rule forwards to the same target group as
+      # the listener's default action.
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref BackendTargetGroup
+
+  # Logout rule: forward /logout to the backend with a PLAIN forward and NO
+  # authenticate-cognito action. This is deliberate and load-bearing for a clean
+  # sign-out. The default action (and the API rule above) run authenticate-cognito,
+  # which REFRESHES / re-issues the AWSELBAuthSessionCookie whenever it sees a valid
+  # session -- so routing /logout through it would hand the browser a freshly minted
+  # session cookie and defeat the logout. A plain forward leaves the cookie
+  # untouched, letting the backend's GET /logout expire both AWSELBAuthSessionCookie
+  # shards and 302 the user on to the Cognito hosted-UI logout endpoint. Because
+  # there is no authenticate-cognito action here, the ALB injects no x-amzn-oidc-data
+  # header, so /logout is exempt from the app-layer Cognito middleware (like /health)
+  # in backend/orchestrator/app.py. Priority 4 keeps it ahead of the API rule (10);
+  # the path sets do not overlap.
+  LogoutListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref HttpsListener
+      Priority: 4
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - /logout
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref BackendTargetGroup
+
+  # =========================================================================
+  # KEYCLOAK BEHIND THE ALB (IdentityProvider=keycloak only)
+  #
+  # Browsers log in on the SAME public origin as the app: Keycloak runs with
+  # --http-relative-path=/auth and hostname = <AppUrl>/auth, so its login pages are
+  # https://<alb>/auth/realms/pii-firewall/... and that is also the token issuer.
+  # Only two path families are forwarded (allowlist): the realm itself and the
+  # theme resources. The admin console/REST API (/auth/admin*), the master realm,
+  # anonymous client registration and any path with a literal dot-segment get a
+  # fixed 404 at the ALB, before
+  # Keycloak, and so does every other /auth path (KeycloakDenyOtherAuthRule).
+  #
+  # Rule order (lower = first): 1-2 deny, 3 forward to Keycloak, 4 /logout (app),
+  # 5 deny the rest of /auth, 10 API paths (app), then the default action (app). The app's own paths - /oauth2/idpresponse, /chat,
+  # /admin, /upload, /health, / - never start with /auth, so none of these rules
+  # can take them.
+  # =========================================================================
+  KeycloakTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Condition: UseKeycloak
+    Properties:
+      Name: !If
+        - IsLegacyStackName
+        - !Sub 'pii-fw-keycloak-${Environment}'
+        - !Sub '${AWS::StackName}-keycloak'
+      VpcId: !Ref VPC
+      TargetType: instance
+      # Re-encrypted: the ALB terminates the browser's TLS and opens a new TLS
+      # connection to Keycloak (certificate from the per-deploy CA; an ALB does not
+      # validate target certificates, the in-VPC callers do).
+      Protocol: HTTPS
+      Port: 8443
+      HealthCheckEnabled: true
+      HealthCheckProtocol: HTTPS
+      HealthCheckPath: /auth/realms/pii-firewall/.well-known/openid-configuration
+      HealthCheckPort: traffic-port
+      HealthCheckIntervalSeconds: 30
+      HealthCheckTimeoutSeconds: 5
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 3
+      Matcher: { HttpCode: '200' }
+      TargetGroupAttributes:
+        - { Key: load_balancing.cross_zone.enabled, Value: 'true' }
+        - { Key: deregistration_delay.timeout_seconds, Value: '30' }
+      Targets:
+        - Id: !Ref KeycloakInstance
+          Port: 8443
+      Tags:
+        - { Key: Name, Value: !Sub 'pii-firewall-keycloak-tg-${Environment}' }
+
+  # Admin console + REST API, the master realm, dynamic client registration.
+  KeycloakDenyAdminRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: UseKeycloak
+    Properties:
+      ListenerArn: !Ref HttpsListener
+      Priority: 1
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - /auth/admin*
+              - /auth/realms/master*
+              - /auth/realms/pii-firewall/clients-registrations*
+      Actions:
+        - Type: fixed-response
+          FixedResponseConfig:
+            StatusCode: '404'
+            ContentType: text/plain
+            MessageBody: Not Found
+
+  # Dot-segments. The ALB normalises the URI before it evaluates rules, so this is
+  # a backstop for anything normalisation leaves behind. ALB path patterns cannot
+  # contain '%', so percent-encoded dot-segments are left to Keycloak's own routing;
+  # the deploy check (keycloak-setup.sh check) proves /auth/realms/pii-firewall/
+  # %2e%2e/master is refused by Keycloak itself.
+  KeycloakDenyTraversalRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: UseKeycloak
+    Properties:
+      ListenerArn: !Ref HttpsListener
+      Priority: 2
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - '/auth/*..*'
+      Actions:
+        - Type: fixed-response
+          FixedResponseConfig:
+            StatusCode: '404'
+            ContentType: text/plain
+            MessageBody: Not Found
+
+  KeycloakListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: UseKeycloak
+    Properties:
+      ListenerArn: !Ref HttpsListener
+      Priority: 3
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - /auth/realms/pii-firewall/*
+              - /auth/resources/*
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref KeycloakTargetGroup
+
+  # Everything else under /auth (e.g. /auth/js, /auth/welcome) is not routed.
+  KeycloakDenyOtherAuthRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Condition: UseKeycloak
+    Properties:
+      ListenerArn: !Ref HttpsListener
+      Priority: 5
+      Conditions:
+        - Field: path-pattern
+          PathPatternConfig:
+            Values:
+              - /auth
+              - /auth/*
+      Actions:
+        - Type: fixed-response
+          FixedResponseConfig:
+            StatusCode: '404'
+            ContentType: text/plain
+            MessageBody: Not Found
+
+Outputs:
+  VpcId:
+    Description: VPC ID
+    Value: !Ref VPC
+    Export: { Name: !Sub '${AWS::StackName}-VpcId' }
+
+  PrivateSubnetId:
+    Description: Private subnet (compute) ID, in the compute zone
+    Value: !Ref PrivateSubnetA
+    Export: { Name: !Sub '${AWS::StackName}-PrivateSubnetId' }
+
+  PublicSubnetId:
+    Description: Public subnet (ALB + NAT) ID, in the compute zone
+    Value: !Ref PublicSubnetA
+    Export: { Name: !Sub '${AWS::StackName}-PublicSubnetId' }
+
+  RegionEndpointSubnetId:
+    Description: >-
+      Parent-Region AZ subnet that holds the interface VPC endpoints. Add any
+      further interface endpoints (SSM, ECR, Secrets Manager ...) here - they
+      cannot be created in a Local Zone subnet.
+    Value: !Ref RegionEndpointSubnet
+    Export: { Name: !Sub '${AWS::StackName}-RegionEndpointSubnetId' }
+
+  NatInstanceId:
+    Description: >-
+      NAT instance providing outbound internet for the private subnet (this Local
+      Zone has no NAT gateway). If the private tiers lose outbound access, check
+      this host first: `systemctl status pii-firewall-nat` over SSM.
+    Value: !Ref NatInstance
+    Export: { Name: !Sub '${AWS::StackName}-NatInstanceId' }
+
+  AppUrl:
+    Description: >-
+      THE public entry point: the ALB. Navigate here, complete the login, and every
+      same-origin API call the UI makes rides the same origin.
+    Value: !Sub 'https://${ApplicationLoadBalancer.DNSName}/'
+    Export: { Name: !Sub '${AWS::StackName}-AppUrl' }
+
+  AlbDnsName:
+    Description: >-
+      ALB DNS name, the public entry point (the host part of AppUrl).
+    Value: !GetAtt ApplicationLoadBalancer.DNSName
+    Export: { Name: !Sub '${AWS::StackName}-AlbDnsName' }
+
+  CognitoUserPoolId:
+    Condition: UseCognito
+    Description: Amazon Cognito User Pool ID (edge authentication at the ALB).
+    Value: !Ref CognitoUserPool
+    Export: { Name: !Sub '${AWS::StackName}-CognitoUserPoolId' }
+
+  CognitoUserPoolClientId:
+    Condition: UseCognito
+    Description: Cognito app client ID used by the app-layer login and token checks.
+    Value: !Ref CognitoUserPoolClient
+    Export: { Name: !Sub '${AWS::StackName}-CognitoUserPoolClientId' }
+
+  CognitoM2MClientId:
+    Condition: UseCognito
+    Description: >-
+      Cognito app client ID for the Backend's machine-to-machine (client_credentials)
+      tokens. The inference auth middleware and the Vault JWT role both require an
+      access token whose client_id equals this value. Its SECRET is not a stack
+      output -- the Backend reads it at startup with
+      cognito-idp:DescribeUserPoolClient and keeps it in memory only.
+    Value: !Ref CognitoM2MClient
+    Export: { Name: !Sub '${AWS::StackName}-CognitoM2MClientId' }
+
+  AdminAlertTopicArn:
+    Description: SNS topic the Backend publishes admin alerts to (metadata only).
+    Value: !Ref AdminAlertTopic
+
+  CognitoDomain:
+    Condition: UseCognito
+    Description: Cognito hosted-UI base URL (the login page origin).
+    Value: !Sub 'https://${CognitoUserPoolDomain}.auth.${AWS::Region}.amazoncognito.com'
+    Export: { Name: !Sub '${AWS::StackName}-CognitoDomain' }
+
+  CognitoHostedUIUrl:
+    Condition: UseCognito
+    Description: >-
+      Full Cognito hosted-UI login URL for this app client. The redirect_uri is the
+      public origin (the ALB) and it matches the registered CallbackURL.
+    Value: !Sub 'https://${CognitoUserPoolDomain}.auth.${AWS::Region}.amazoncognito.com/login?client_id=${CognitoUserPoolClient}&response_type=code&scope=openid+email+profile&redirect_uri=https://${ApplicationLoadBalancer.DNSName}/oauth2/idpresponse'
+
+  DocumentsBucketName:
+    Description: S3 bucket for documents (originals + redacted), VPC-only access.
+    Value: !Ref DocumentsBucket
+    Export: { Name: !Sub '${AWS::StackName}-DocumentsBucket' }
+
+  ArtifactsBucketName:
+    Description: >-
+      S3 directory bucket in the Local Zone for the files scripts/deploy.py installs on
+      the hosts (read-only sessions for the instance roles).
+    Value: !Ref ArtifactsBucket
+
+  BedrockVpcEndpointId:
+    Description: Bedrock runtime interface VPC endpoint ID (used in the IAM condition).
+    Value: !Ref BedrockVpcEndpoint
+    Export: { Name: !Sub '${AWS::StackName}-BedrockVpcEndpointId' }
+
+  GuardrailId:
+    Description: Bedrock Guardrail ID (pass as guardrailIdentifier on InvokeModel).
+    Value: !GetAtt Guardrail.GuardrailId
+    Export: { Name: !Sub '${AWS::StackName}-GuardrailId' }
+
+  GuardrailArn:
+    Description: Bedrock Guardrail ARN
+    Value: !GetAtt Guardrail.GuardrailArn
+    Export: { Name: !Sub '${AWS::StackName}-GuardrailArn' }
+
+  BackendInstanceId:
+    Description: Backend Orchestrator instance ID
+    Value: !Ref BackendInstance
+
+  PIIDetectionInstanceId:
+    Description: PII Detection instance ID
+    Value: !Ref PIIDetectionInstance
+
+  VaultInstanceId:
+    Description: Vault + Keycloak instance ID
+    Value: !Ref VaultInstance
+
+  IdentityProvider:
+    Description: The identity provider this stack was deployed with (cognito or keycloak).
+    Value: !Ref IdentityProvider
+
+  KeycloakInstanceId:
+    Condition: UseKeycloak
+    Description: Keycloak instance ID (IdentityProvider=keycloak).
+    Value: !Ref KeycloakInstance
+
+  KeycloakIssuer:
+    Condition: UseKeycloak
+    Description: OIDC issuer of the Keycloak realm (the iss claim of every token).
+    Value: !Sub 'https://${ApplicationLoadBalancer.DNSName}/auth/realms/pii-firewall'

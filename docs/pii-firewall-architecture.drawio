@@ -1,0 +1,346 @@
+<mxfile host="Electron" version="24.7.17" type="device">
+  <diagram name="PII-Firewall-Istanbul-Bridge" id="pii-firewall-arch">
+    <mxGraphModel dx="2000" dy="1100" grid="0" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="3360" pageHeight="1660" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+
+        <!-- ===================== TITLE ===================== -->
+        <mxCell id="title-text" value="Istanbul Bridge Pattern — PII Firewall" style="text;html=1;align=left;verticalAlign=top;fontSize=32;fontStyle=1;fontColor=#232F3E;fontFamily=Helvetica;" vertex="1" parent="1">
+          <mxGeometry x="60" y="34" width="1400" height="44" as="geometry"/>
+        </mxCell>
+        <mxCell id="subtitle-text" value="Detect &amp;amp; tokenize PII locally in the Istanbul Local Zone; only PII-free (tokenized) payloads cross the AWS private network backbone to Amazon Bedrock in Frankfurt.&lt;br&gt;&lt;b&gt;Clients connect straight to the internet-facing ALB in the Istanbul Local Zone — TLS terminates in-zone.&lt;/b&gt;" style="text;html=1;align=left;verticalAlign=top;fontSize=15;fontColor=#5A5A5A;fontFamily=Helvetica;" vertex="1" parent="1">
+          <mxGeometry x="62" y="82" width="1560" height="46" as="geometry"/>
+        </mxCell>
+        <mxCell id="title-rule" value="" style="line;strokeWidth=3;html=1;strokeColor=#FF9900;" vertex="1" parent="1">
+          <mxGeometry x="60" y="128" width="1560" height="10" as="geometry"/>
+        </mxCell>
+
+        <!-- ===================== AWS CLOUD ===================== -->
+        <mxCell id="aws-cloud" value="AWS Cloud" style="sketch=0;outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;fillColor=none;verticalAlign=top;align=left;fontSize=14;fontStyle=0;grIcon=mxgraph.aws4.group_aws_cloud_alt;strokeColor=#232F3E;spacingLeft=40;fontColor=#232F3E;dashed=0;" vertex="1" parent="1">
+          <mxGeometry x="230" y="150" width="2320" height="1450" as="geometry"/>
+        </mxCell>
+
+        <!-- ===================== RIGHT: LOCAL ZONE ===================== -->
+        <mxCell id="local-zone" value="AWS Local Zone — eu-central-1-ist-1a  ·  Istanbul   ·   PII &amp;amp; keys never leave Türkiye" style="sketch=0;outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;fillColor=none;verticalAlign=top;align=left;fontSize=13;fontStyle=1;grIcon=mxgraph.aws4.group_availability_zone;strokeColor=#00A4A6;dashed=1;spacingLeft=40;spacingTop=2;fontColor=#00A4A6;" vertex="1" parent="1">
+          <mxGeometry x="1370" y="250" width="1150" height="1310" as="geometry"/>
+        </mxCell>
+        <mxCell id="vpc" value="VPC  ·  10.0.0.0/16" style="sketch=0;outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;fillColor=none;verticalAlign=top;align=left;fontSize=13;fontStyle=1;grIcon=mxgraph.aws4.group_vpc;strokeColor=#8C4FFF;spacingLeft=36;fontColor=#8C4FFF;dashed=0;" vertex="1" parent="1">
+          <mxGeometry x="1400" y="330" width="1090" height="1190" as="geometry"/>
+        </mxCell>
+        <mxCell id="public-subnet" value="Public Subnet  ·  10.0.0.0/24" style="sketch=0;outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;fillColor=none;verticalAlign=top;align=left;fontSize=12;fontStyle=1;grIcon=mxgraph.aws4.group_public_subnet;strokeColor=#7AA116;spacingLeft=36;fontColor=#7AA116;dashed=0;" vertex="1" parent="1">
+          <mxGeometry x="1430" y="410" width="1030" height="190" as="geometry"/>
+        </mxCell>
+        <mxCell id="private-subnet" value="Private Subnet  ·  10.0.2.0/24   ·   CPU only · no public IP · EBS encrypted (KMS) + LUKS2 on data volumes" style="sketch=0;outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;fillColor=none;verticalAlign=top;align=left;fontSize=12;fontStyle=1;grIcon=mxgraph.aws4.group_private_subnet;strokeColor=#00A4A6;spacingLeft=36;fontColor=#00A4A6;dashed=0;" vertex="1" parent="1">
+          <mxGeometry x="1430" y="630" width="1030" height="865" as="geometry"/>
+        </mxCell>
+
+        <!-- ===================== LEFT: REGION ===================== -->
+        <mxCell id="region" value="Region — eu-central-1 (Frankfurt)   ·   Amazon Bedrock + Guardrails, Amazon Cognito (default IdP), Amazon SNS (optional alerts)   ·   Bedrock receives tokenized text only" style="sketch=0;outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;fillColor=none;verticalAlign=top;align=left;fontSize=13;fontStyle=1;grIcon=mxgraph.aws4.group_region;strokeColor=#147EBA;dashed=1;spacingLeft=40;spacingRight=10;fontColor=#147EBA;" vertex="1" parent="1">
+          <mxGeometry x="270" y="250" width="1000" height="1310" as="geometry"/>
+        </mxCell>
+
+        <!-- ===================== AWS BACKBONE DIVIDER ===================== -->
+        <mxCell id="backbone-line" style="endArrow=none;dashed=1;dashPattern=8 8;strokeColor=#879196;strokeWidth=3;html=1;" edge="1" parent="1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1320" y="320" as="sourcePoint"/>
+            <mxPoint x="1320" y="1510" as="targetPoint"/>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="backbone-label" value="AWS private network backbone (~20–30 ms)" style="text;html=1;align=center;verticalAlign=middle;horizontal=0;fontSize=12;fontStyle=1;fontColor=#556066;fontFamily=Helvetica;labelBackgroundColor=#FFFFFF;" vertex="1" parent="1">
+          <mxGeometry x="1170" y="1307" width="300" height="26" as="geometry"/>
+        </mxCell>
+
+        <!-- ===================== END USER ===================== -->
+        <mxCell id="ic-users" value="&lt;b&gt;End User&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;browser / chatbot&lt;/font&gt;" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=11;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;fillColor=#232F3D;resIcon=mxgraph.aws4.users;" vertex="1" parent="1">
+          <mxGeometry x="2600" y="467" width="66" height="66" as="geometry"/>
+        </mxCell>
+
+        <!-- ===================== PUBLIC SUBNET SERVICES ===================== -->
+        <mxCell id="ic-route53" value="&lt;b&gt;Amazon Route 53&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;global service · DNS → in-zone ALB&lt;/font&gt;" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=11;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;fillColor=#8C4FFF;resIcon=mxgraph.aws4.route_53;" vertex="1" parent="1">
+          <mxGeometry x="2250" y="152" width="64" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="ic-igw" value="&lt;b&gt;Internet Gateway&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;public ingress · Istanbul LZ&lt;/font&gt;" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=11;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;fillColor=#8C4FFF;resIcon=mxgraph.aws4.internet_gateway;" vertex="1" parent="1">
+          <mxGeometry x="2298" y="468" width="64" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="ic-nat" value="&lt;b&gt;NAT instance (C7i.large)&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;EC2 · source/dest check disabled&lt;/font&gt;" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=11;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;fillColor=#ED7100;resIcon=mxgraph.aws4.ec2;" vertex="1" parent="1">
+          <mxGeometry x="2038" y="468" width="64" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="note-lz-nat" value="&lt;b&gt;No NAT Gateway in a Local Zone&lt;/b&gt;&lt;br&gt;The private subnet routes 0.0.0.0/0 to an EC2 NAT instance in this public subnet (source/destination check disabled), which egresses through the Internet Gateway." style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontFamily=Helvetica;fontSize=10;fontColor=#5A5A5A;" vertex="1" parent="1">
+          <mxGeometry x="1446" y="446" width="228" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="ic-alb" value="&lt;b&gt;Application Load Balancer&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#1D8102;'&gt;&lt;b&gt;PUBLIC ENTRY POINT&lt;/b&gt;&lt;/font&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;internet-facing · TLS terminates in-zone (ACM)&lt;br&gt;ingress: deploying machine /32 by default&lt;/font&gt;" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#1D8102;strokeWidth=3;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=11;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;fillColor=#8C4FFF;resIcon=mxgraph.aws4.application_load_balancer;" vertex="1" parent="1">
+          <mxGeometry x="1783" y="468" width="64" height="64" as="geometry"/>
+        </mxCell>
+
+        <!-- ===================== PRIVATE SUBNET · ROW 1 (one icon per EC2 host) ===================== -->
+        <mxCell id="ic-backend" value="&lt;b&gt;Backend Orchestrator&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;FastAPI · tokenize + re-hydrate&lt;br&gt;Turkish checksum patterns&lt;br&gt;admin rules · c7i.large&lt;/font&gt;" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=11;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;fillColor=#ED7100;resIcon=mxgraph.aws4.ec2;" vertex="1" parent="1">
+          <mxGeometry x="1490" y="727" width="64" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="ic-piidetect" value="&lt;b&gt;PII Detection host&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;GLiNER ONNX FP32&lt;br&gt;PaddleOCR (word boxes)&lt;br&gt;c7i.2xlarge&lt;/font&gt;" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=11;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;fillColor=#ED7100;resIcon=mxgraph.aws4.ec2;" vertex="1" parent="1">
+          <mxGeometry x="1755" y="727" width="64" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="ic-vision" value="&lt;b&gt;Vision host&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;vLLM (CPU) · Gemma 4 E2B&lt;br&gt;(pictures, span check)&lt;br&gt;nomic-embed-text (semantic rules)&lt;br&gt;m7i.4xlarge&lt;/font&gt;" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=11;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;fillColor=#ED7100;resIcon=mxgraph.aws4.ec2;" vertex="1" parent="1">
+          <mxGeometry x="1975" y="727" width="64" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="vault-host" value="Vault host  ·  m7i.large" style="sketch=0;outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;fillColor=none;verticalAlign=top;align=left;fontSize=11;fontStyle=1;grIcon=mxgraph.aws4.group_ec2_instance_contents;strokeColor=#D86613;spacingLeft=30;fontColor=#D86613;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="2150" y="700" width="290" height="170" as="geometry"/>
+        </mxCell>
+        <mxCell id="ic-vault" value="&lt;b&gt;HashiCorp Vault&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;token map · HMAC key ·&lt;br&gt;LUKS keys · issues 1-hour&lt;br&gt;PostgreSQL logins&lt;/font&gt;" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=11;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;fillColor=#ED7100;resIcon=mxgraph.aws4.ec2;" vertex="1" parent="vault-host">
+          <mxGeometry x="43" y="27" width="64" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="ic-postgres" value="&lt;b&gt;PostgreSQL&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;TLS only · rules ·&lt;br&gt;sessions · review queue ·&lt;br&gt;audit · optional cache&lt;/font&gt;" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=11;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;fillColor=#ED7100;resIcon=mxgraph.aws4.ec2;" vertex="1" parent="vault-host">
+          <mxGeometry x="193" y="27" width="64" height="64" as="geometry"/>
+        </mxCell>
+
+        <!-- ===================== PRIVATE SUBNET · ROW 2 (option + data) ===================== -->
+        <mxCell id="opt-keycloak" value="&lt;b&gt;OPTION: Keycloak host&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:10px;color:#5A5A5A;'&gt;(IdentityProvider=keycloak) · own EC2 host · LUKS&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;container=1;collapsible=0;recursiveResize=0;fillColor=#FFFFFF;strokeColor=#879196;strokeWidth=1.5;dashed=1;dashPattern=8 6;fontColor=#232F3E;fontSize=11;fontFamily=Helvetica;align=left;verticalAlign=middle;spacingLeft=90;spacingRight=8;" vertex="1" parent="1">
+          <mxGeometry x="1575" y="960" width="330" height="96" as="geometry"/>
+        </mxCell>
+        <mxCell id="ic-keycloak" value="" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=11;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;fillColor=#ED7100;resIcon=mxgraph.aws4.ec2;opacity=60;" vertex="1" parent="opt-keycloak">
+          <mxGeometry x="14" y="16" width="64" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="ic-s3onezone" value="&lt;b&gt;Amazon S3 directory bucket&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;(One Zone-IA)&lt;br&gt;original + redacted documents&lt;/font&gt;" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=11;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;fillColor=#7AA116;resIcon=mxgraph.aws4.s3;" vertex="1" parent="1">
+          <mxGeometry x="2028" y="985" width="64" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="ic-ebs" value="&lt;b&gt;Amazon EBS gp3&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;EBS encryption (KMS)&lt;br&gt;LUKS2 on Backend/Vault data&lt;br&gt;volumes, keys in Vault&lt;/font&gt;" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=11;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;fillColor=#7AA116;resIcon=mxgraph.aws4.elastic_block_store;" vertex="1" parent="1">
+          <mxGeometry x="2288" y="985" width="64" height="64" as="geometry"/>
+        </mxCell>
+
+        <!-- ===================== PRIVATE SUBNET · DETECTION PIPELINE DETAIL ===================== -->
+        <mxCell id="pipe-bg" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FBFDFF;strokeColor=#B7C4CC;strokeWidth=1.5;dashed=1;dashPattern=6 4;" vertex="1" parent="1">
+          <mxGeometry x="1460" y="1120" width="970" height="345" as="geometry"/>
+        </mxCell>
+        <mxCell id="pipe-title" value="&lt;b&gt;PII Detection Pipeline — Layer 1 detail&lt;/b&gt;&amp;nbsp; ·&amp;nbsp; run by the Backend · GLiNER + PaddleOCR on the PII Detection host · Gemma on the Vision host · CPU only&lt;br&gt;&lt;font style='color:#556066;'&gt;Tier 2 and Tier 3 run on the same page at once, so a page costs ≈ max(Tier 2, Tier 3), not their sum.&lt;/font&gt;" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontFamily=Helvetica;fontSize=11;fontColor=#232F3E;" vertex="1" parent="1">
+          <mxGeometry x="1476" y="1126" width="940" height="36" as="geometry"/>
+        </mxCell>
+        <mxCell id="pipe-tier1" value="&lt;b&gt;Tier 1 · Text&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;GLiNER ONNX FP32 (37 labels) + checksum-validated TC Kimlik / IBAN TR / VKN + Turkish phone + label patterns (names, user names, e-mail) + admin rules · chat text and the PDF text layer · ~0.1 s&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fontColor=#232F3E;fontSize=11;fontFamily=Helvetica;verticalAlign=middle;fillColor=#FFF3E0;strokeColor=#ED7100;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry x="1512" y="1170" width="488" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="pipe-dispatch" value="‖&amp;nbsp; CONCURRENT" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#FFF3E0;strokeColor=#ED7100;fontColor=#B15C00;fontStyle=1;fontSize=9;fontFamily=Helvetica;horizontal=0;" vertex="1" parent="1">
+          <mxGeometry x="1476" y="1250" width="22" height="200" as="geometry"/>
+        </mxCell>
+        <mxCell id="pipe-tier2" value="&lt;b&gt;Tier 2 · Document text&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;PaddleOCR (word boxes) → Tier 1 detectors · scanned pages · ~3 s/page&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fontColor=#232F3E;fontSize=11;fontFamily=Helvetica;verticalAlign=middle;fillColor=#FFF3E0;strokeColor=#ED7100;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="1512" y="1250" width="488" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="pipe-picfind" value="&lt;b&gt;Picture finder&lt;/b&gt; (Backend)&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;no model · PDF image positions, or image regions on scans&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fontColor=#232F3E;fontSize=11;fontFamily=Helvetica;verticalAlign=middle;fillColor=#F3EBFF;strokeColor=#8C4FFF;strokeWidth=1.5;" vertex="1" parent="1">
+          <mxGeometry x="1512" y="1330" width="180" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="pipe-tier3" value="&lt;b&gt;Tier 3 · Visual PII&lt;/b&gt; (Vision host)&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;Gemma 4 E2B labels each picture FACE / SIGNATURE / STAMP / PHI → whole picture redacted&lt;/font&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#DD344C;'&gt;&lt;b&gt;Unreadable answer or host down → fail closed&lt;/b&gt;&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fontColor=#232F3E;fontSize=11;fontFamily=Helvetica;verticalAlign=middle;fillColor=#F3EBFF;strokeColor=#8C4FFF;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="1742" y="1330" width="258" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="pipe-redact" value="&lt;b&gt;Redaction&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;Text PII: opaque box&lt;br&gt;Faces/photos/signatures: blur&lt;br&gt;Stamps/health images: box&lt;br&gt;flat image, no text layer&lt;br&gt;→ ⑤ tokenize (HMAC) + store&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fontColor=#232F3E;fontSize=11;fontFamily=Helvetica;verticalAlign=middle;fillColor=#FDECEE;strokeColor=#DD344C;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="2150" y="1170" width="260" height="280" as="geometry"/>
+        </mxCell>
+
+        <!-- ===================== pipeline edges ===================== -->
+        <mxCell id="pipe-e-in" value="page / prompt text" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;dashed=1;dashPattern=6 4;strokeColor=#879196;strokeWidth=1.5;fontSize=10;fontColor=#879196;labelBackgroundColor=#FFFFFF;exitX=0.1;exitY=1;exitDx=0;exitDy=70;exitPerimeter=0;entryX=0.0375;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="ic-backend" target="pipe-bg">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="pipe-e-d2" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#ED7100;strokeWidth=2;exitX=1;exitY=0.16;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="pipe-dispatch" target="pipe-tier2">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="pipe-e-d3" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#8C4FFF;strokeWidth=2;exitX=1;exitY=0.7;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="pipe-dispatch" target="pipe-picfind">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="pipe-e-pic" value="pictures" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#8C4FFF;strokeWidth=2;fontSize=9;fontColor=#5A5A5A;labelBackgroundColor=#FBFDFF;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="pipe-picfind" target="pipe-tier3">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="pipe-e-t1r" value="text spans" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#ED7100;strokeWidth=2;fontSize=9;fontColor=#5A5A5A;labelBackgroundColor=#FBFDFF;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.114286;entryDx=0;entryDy=0;" edge="1" parent="1" source="pipe-tier1" target="pipe-redact">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="pipe-e-t2r" value="spans + word boxes" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#ED7100;strokeWidth=2.5;fontSize=9;fontColor=#5A5A5A;labelBackgroundColor=#FBFDFF;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.4;entryDx=0;entryDy=0;" edge="1" parent="1" source="pipe-tier2" target="pipe-redact">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="pipe-e-t3r" value="picture boxes + labels" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#8C4FFF;strokeWidth=2.5;fontSize=9;fontColor=#5A5A5A;labelBackgroundColor=#FBFDFF;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.785714;entryDx=0;entryDy=0;" edge="1" parent="1" source="pipe-tier3" target="pipe-redact">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+
+        <!-- ===================== ENTRY PATH PILL ===================== -->
+        <mxCell id="default-path-pill" value="&lt;b&gt;✓&amp;nbsp; ENTRY PATH — Browser → ALB (Istanbul Local Zone)&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:11px;'&gt;Client TLS terminates on the ALB inside eu-central-1-ist-1a. No global edge network in front of it — all client traffic lands in Türkiye.&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E6F4EA;strokeColor=#1D8102;strokeWidth=2;fontColor=#1D8102;fontSize=12;fontFamily=Helvetica;verticalAlign=middle;align=left;spacingLeft=12;spacingRight=10;shadow=1;" vertex="1" parent="1">
+          <mxGeometry x="400" y="156" width="1630" height="86" as="geometry"/>
+        </mxCell>
+
+        <!-- ===================== REGION · NOTE + IDENTITY ===================== -->
+        <mxCell id="note-region-vpce" value="Interface VPC endpoints cannot be created in Local Zone subnets, so the Amazon Bedrock and Amazon SNS interface endpoints live in a parent-Region AZ subnet and are reached from the Istanbul Local Zone over the AWS private network backbone." style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontFamily=Helvetica;fontSize=11;fontColor=#147EBA;" vertex="1" parent="1">
+          <mxGeometry x="310" y="300" width="930" height="40" as="geometry"/>
+        </mxCell>
+        <mxCell id="ic-cognito" value="&lt;b&gt;Amazon Cognito&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;default IdP · user pool&lt;br&gt;M2M tokens&lt;/font&gt;" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=11;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;fillColor=#DD344C;resIcon=mxgraph.aws4.cognito;" vertex="1" parent="1">
+          <mxGeometry x="1118" y="711" width="64" height="64" as="geometry"/>
+        </mxCell>
+
+        <!-- ===================== REGION · ENDPOINT SUBNET (interface endpoints) ===================== -->
+        <mxCell id="region-endpoint-subnet" value="Region endpoint subnet  ·  10.0.3.0/24  ·  parent-Region AZ euc1-az1" style="sketch=0;outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;fillColor=none;verticalAlign=top;align=left;fontSize=11;fontStyle=1;grIcon=mxgraph.aws4.group_private_subnet;strokeColor=#147EBA;spacingLeft=36;spacingRight=6;fontColor=#147EBA;dashed=0;" vertex="1" parent="1">
+          <mxGeometry x="310" y="600" width="480" height="200" as="geometry"/>
+        </mxCell>
+        <mxCell id="ic-vpce-sns" value="&lt;b&gt;VPC endpoint · Amazon SNS&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;interface · admin email alerts&lt;br&gt;metadata only · optional&lt;/font&gt;" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=11;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;fillColor=#8C4FFF;resIcon=mxgraph.aws4.privatelink;" vertex="1" parent="region-endpoint-subnet">
+          <mxGeometry x="78" y="58" width="64" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="ic-vpce-bedrock" value="&lt;b&gt;VPC endpoint · Bedrock runtime&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;PrivateLink (interface)&lt;/font&gt;" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=11;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;fillColor=#8C4FFF;resIcon=mxgraph.aws4.privatelink;" vertex="1" parent="region-endpoint-subnet">
+          <mxGeometry x="298" y="58" width="64" height="64" as="geometry"/>
+        </mxCell>
+
+        <!-- ===================== REGION · GATEWAY ENDPOINTS (route entries, not in a subnet) ===================== -->
+        <mxCell id="gw-endpoints" value="&lt;b&gt;Gateway endpoints&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:10px;'&gt;route entries on the Local Zone private route table&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;container=1;collapsible=0;recursiveResize=0;fillColor=none;strokeColor=#8C4FFF;strokeWidth=1.5;dashed=1;dashPattern=6 4;fontColor=#8C4FFF;fontSize=11;fontFamily=Helvetica;align=left;verticalAlign=top;spacingLeft=10;spacingTop=4;spacingRight=6;" vertex="1" parent="1">
+          <mxGeometry x="1000" y="1000" width="250" height="330" as="geometry"/>
+        </mxCell>
+        <mxCell id="ic-vpce-s3express" value="&lt;b&gt;VPC endpoint · S3 Express&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;gateway · directory buckets&lt;/font&gt;" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=11;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;fillColor=#8C4FFF;resIcon=mxgraph.aws4.endpoints;" vertex="1" parent="gw-endpoints">
+          <mxGeometry x="93" y="73" width="64" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="ic-vpce-s3" value="&lt;b&gt;VPC endpoint · S3&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;gateway · package mirrors&lt;/font&gt;" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=11;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;fillColor=#8C4FFF;resIcon=mxgraph.aws4.endpoints;" vertex="1" parent="gw-endpoints">
+          <mxGeometry x="93" y="210" width="64" height="64" as="geometry"/>
+        </mxCell>
+
+        <!-- ===================== REGION · BEDROCK ===================== -->
+        <mxCell id="ic-guardrail" value="&lt;b&gt;Amazon Bedrock Guardrails&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;Layer 2 · text-only PII filter&lt;br&gt;input + reply · fail-closed&lt;/font&gt;" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=11;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;fillColor=#DD344C;resIcon=mxgraph.aws4.shield;" vertex="1" parent="1">
+          <mxGeometry x="608" y="900" width="64" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="ic-bedrock" value="&lt;b&gt;Amazon Bedrock&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:9px;color:#5A5A5A;'&gt;Claude · default Opus 4.8 (EU profile)&lt;br&gt;Layer 3 system prompt&lt;/font&gt;" style="sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=11;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;fillColor=#01A88D;resIcon=mxgraph.aws4.bedrock;" vertex="1" parent="1">
+          <mxGeometry x="868" y="900" width="64" height="64" as="geometry"/>
+        </mxCell>
+
+        <!-- ===================== FLOW EDGES · STEPS 1–5 ===================== -->
+        <mxCell id="e1" value="①  Browser → ALB  ·  HTTPS" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#1BA1E2;strokeWidth=3.5;fontSize=12;fontStyle=1;fontColor=#1BA1E2;labelBackgroundColor=#FFFFFF;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="ic-users" target="ic-igw">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e1b" value="TLS terminates in-zone" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#1BA1E2;strokeWidth=3.5;fontSize=11;fontStyle=1;fontColor=#1BA1E2;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="ic-igw" target="ic-alb">
+          <mxGeometry x="0.6" relative="1" as="geometry"><Array as="points"><mxPoint x="2330" y="440"/><mxPoint x="1815" y="440"/></Array></mxGeometry>
+        </mxCell>
+        <mxCell id="e-dns" value="DNS" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;dashed=1;strokeColor=#879196;strokeWidth=1.5;fontSize=10;fontColor=#879196;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="ic-users" target="ic-route53">
+          <mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="2633" y="132"/><mxPoint x="2282" y="132"/></Array></mxGeometry>
+        </mxCell>
+        <mxCell id="e-r53-alb" value="DNS A/alias → in-zone ALB" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;dashed=1;strokeColor=#879196;strokeWidth=1.5;fontSize=10;fontColor=#879196;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitDx=0;exitDy=40;exitPerimeter=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="ic-route53" target="ic-alb">
+          <mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="2282" y="300"/><mxPoint x="1700" y="300"/><mxPoint x="1700" y="500"/></Array></mxGeometry>
+        </mxCell>
+        <mxCell id="e-nat-out" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;dashed=1;dashPattern=6 4;strokeColor=#879196;strokeWidth=2;exitX=0.621;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=40;entryPerimeter=0;" edge="1" parent="1" source="private-subnet" target="ic-nat">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e-nat-igw" value="egress" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#879196;strokeWidth=2;fontSize=10;fontColor=#879196;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="ic-nat" target="ic-igw">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e4" value="③  Forward to Backend (TLS)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#232F3E;strokeWidth=2.5;fontSize=12;fontStyle=1;fontColor=#232F3E;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitDx=0;exitDy=70;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="ic-alb" target="ic-backend">
+          <mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="1815" y="668"/><mxPoint x="1522" y="668"/></Array></mxGeometry>
+        </mxCell>
+        <mxCell id="e2" value="②  Authenticate · OIDC" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;startArrow=classic;strokeColor=#DD344C;strokeWidth=2.5;fontSize=12;fontStyle=1;fontColor=#DD344C;labelBackgroundColor=#FFFFFF;exitX=0;exitY=0.25;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="ic-backend" target="ic-cognito">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e5" value="④  Detect PII (Layer 1)&lt;br&gt;&lt;font style='font-size:10px;font-weight:normal;color:#5A5A5A;'&gt;auth middleware :8000 · M2M token&lt;/font&gt;" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#ED7100;strokeWidth=2.5;fontSize=12;fontStyle=1;fontColor=#ED7100;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="ic-backend" target="ic-piidetect">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e5b" value="④  Tier 3 pictures · auth middleware :8000 · M2M token" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#8C4FFF;strokeWidth=2;fontSize=10;fontStyle=1;fontColor=#8C4FFF;labelBackgroundColor=#FFFFFF;exitX=0.8;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="ic-backend" target="ic-vision">
+          <mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="1541.2" y="705"/><mxPoint x="2007" y="705"/></Array></mxGeometry>
+        </mxCell>
+        <mxCell id="e6" value="⑤  Tokenize + store (HMAC)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#ED7100;strokeWidth=2.5;fontSize=12;fontStyle=1;fontColor=#ED7100;labelBackgroundColor=#FFFFFF;exitX=0.85;exitY=1;exitDx=0;exitDy=70;exitPerimeter=0;entryX=0.5;entryY=1;entryDx=0;entryDy=70;entryPerimeter=0;" edge="1" parent="1" source="ic-backend" target="ic-vault">
+          <mxGeometry x="-0.3" relative="1" as="geometry"><Array as="points"><mxPoint x="1544.4" y="885"/><mxPoint x="2225" y="885"/></Array></mxGeometry>
+        </mxCell>
+        <mxCell id="e6b" value="rules · sessions · review queue · audit (TLS)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;dashed=1;strokeColor=#ED7100;strokeWidth=1.5;fontSize=10;fontColor=#5A5A5A;labelBackgroundColor=#FFFFFF;exitX=0.6;exitY=1;exitDx=0;exitDy=70;exitPerimeter=0;entryX=0.5;entryY=1;entryDx=0;entryDy=70;entryPerimeter=0;" edge="1" parent="1" source="ic-backend" target="ic-postgres">
+          <mxGeometry x="0.3" relative="1" as="geometry"><Array as="points"><mxPoint x="1528.4" y="910"/><mxPoint x="2375" y="910"/></Array></mxGeometry>
+        </mxCell>
+        <mxCell id="e6c" value="store docs (original + redacted)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#7AA116;strokeWidth=2;fontSize=10;fontColor=#5A5A5A;labelBackgroundColor=#FFFFFF;exitX=0.35;exitY=1;exitDx=0;exitDy=70;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="ic-backend" target="ic-s3onezone">
+          <mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="1512.4" y="935"/><mxPoint x="2060" y="935"/></Array></mxGeometry>
+        </mxCell>
+
+        <!-- ===================== FLOW EDGES · STEPS 6–7 (CROSS-ZONE) ===================== -->
+        <mxCell id="e7" value="⑥  Generate via Bedrock" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#1D8102;strokeWidth=3.5;fontSize=12;fontStyle=1;fontColor=#1D8102;labelBackgroundColor=#FFFFFF;exitX=0.2;exitY=0;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="ic-backend" target="ic-vpce-bedrock">
+          <mxGeometry x="0.3" relative="1" as="geometry"><Array as="points"><mxPoint x="1502.8" y="690"/></Array></mxGeometry>
+        </mxCell>
+        <mxCell id="pii-free-pill" value="✓  PII-FREE tokenized payload only" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E6F4EA;strokeColor=#1D8102;fontColor=#1D8102;fontStyle=1;fontSize=11;fontFamily=Helvetica;shadow=1;" vertex="1" parent="1">
+          <mxGeometry x="1020" y="640" width="240" height="40" as="geometry"/>
+        </mxCell>
+        <mxCell id="e7b" value="L2 check of input + reply" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#01A88D;strokeWidth=2.5;fontSize=11;fontStyle=1;fontColor=#01A88D;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitDx=0;exitDy=60;exitPerimeter=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="ic-vpce-bedrock" target="ic-guardrail">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e7c" value="model call (L3 prompt)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#01A88D;strokeWidth=2.5;fontSize=11;fontStyle=1;fontColor=#01A88D;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="ic-guardrail" target="ic-bedrock">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e-block" value="block → review queue → L1 rule" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;dashed=1;dashPattern=6 4;strokeColor=#DD344C;strokeWidth=2;fontSize=10;fontStyle=1;fontColor=#DD344C;labelBackgroundColor=#FFFFFF;jumpStyle=arc;jumpSize=10;exitX=0.75;exitY=0;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="ic-guardrail" target="ic-backend">
+          <mxGeometry x="-0.3" relative="1" as="geometry"><Array as="points"><mxPoint x="656" y="870"/><mxPoint x="1380" y="870"/><mxPoint x="1380" y="759"/></Array></mxGeometry>
+        </mxCell>
+        <mxCell id="e8" value="⑦  Re-hydrate (Vault) + respond to user" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;dashed=1;dashPattern=8 6;strokeColor=#556066;strokeWidth=2.5;fontSize=12;fontStyle=1;fontColor=#556066;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitDx=0;exitDy=55;exitPerimeter=0;entryX=0;entryY=0.75;entryDx=0;entryDy=0;" edge="1" parent="1" source="ic-bedrock" target="ic-backend">
+          <mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="900" y="1540"/><mxPoint x="1412" y="1540"/><mxPoint x="1412" y="775"/></Array></mxGeometry>
+        </mxCell>
+        <mxCell id="e-s3gw" value="S3 Express gateway route" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;dashed=1;strokeColor=#879196;strokeWidth=1.5;fontSize=10;fontColor=#879196;labelBackgroundColor=#FFFFFF;jumpStyle=arc;jumpSize=10;exitX=0.5;exitY=1;exitDx=0;exitDy=56;exitPerimeter=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="ic-s3onezone" target="ic-vpce-s3express">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+
+        <!-- ===================== LEGEND: REQUEST FLOW ===================== -->
+        <mxCell id="legend-bg" value="" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F7FAFC;strokeColor=#B7C4CC;strokeWidth=1.5;shadow=1;" vertex="1" parent="1">
+          <mxGeometry x="2720" y="150" width="580" height="1450" as="geometry"/>
+        </mxCell>
+        <mxCell id="legend-title" value="Request flow · POST /chat" style="text;html=1;align=left;verticalAlign=top;fontSize=18;fontStyle=1;fontColor=#232F3E;fontFamily=Helvetica;" vertex="1" parent="1">
+          <mxGeometry x="2748" y="170" width="520" height="30" as="geometry"/>
+        </mxCell>
+        <mxCell id="legend-title-rule" value="" style="line;strokeWidth=2;html=1;strokeColor=#FF9900;" vertex="1" parent="1">
+          <mxGeometry x="2748" y="200" width="524" height="8" as="geometry"/>
+        </mxCell>
+        <mxCell id="lg1n" value="1" style="ellipse;whiteSpace=wrap;html=1;fillColor=#FF9900;strokeColor=none;fontColor=#FFFFFF;fontStyle=1;fontSize=15;fontFamily=Helvetica;" vertex="1" parent="1">
+          <mxGeometry x="2745" y="224" width="30" height="30" as="geometry"/>
+        </mxCell>
+        <mxCell id="lg1t" value="&lt;b&gt;Browser → ALB (TLS, Istanbul LZ)&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:11px;color:#5A5A5A;'&gt;The internet-facing Application Load Balancer in the Istanbul Local Zone is the &lt;b&gt;public entry point&lt;/b&gt;. Route 53 resolves the app hostname straight to it and TLS terminates in-zone on an ACM certificate, so client traffic never crosses a global edge network. By default it accepts HTTPS only from the machine that ran the deploy (/32, AllowedIngressCidr). The orchestrator serves the UI same-origin with the API.&lt;/font&gt;" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontFamily=Helvetica;fontSize=13;fontColor=#232F3E;spacingLeft=2;" vertex="1" parent="1">
+          <mxGeometry x="2788" y="222" width="496" height="104" as="geometry"/>
+        </mxCell>
+        <mxCell id="lg2n" value="2" style="ellipse;whiteSpace=wrap;html=1;fillColor=#FF9900;strokeColor=none;fontColor=#FFFFFF;fontStyle=1;fontSize=15;fontFamily=Helvetica;" vertex="1" parent="1">
+          <mxGeometry x="2745" y="340" width="30" height="30" as="geometry"/>
+        </mxCell>
+        <mxCell id="lg2t" value="&lt;b&gt;Authenticate (OIDC)&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:11px;color:#5A5A5A;'&gt;The backend runs the OIDC sign-in with Amazon Cognito (default, user pool in eu-central-1) or Keycloak in the Local Zone (option). Local Zone ALBs do not support authenticate-cognito, so sign-in runs in the application.&lt;/font&gt;" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontFamily=Helvetica;fontSize=13;fontColor=#232F3E;spacingLeft=2;" vertex="1" parent="1">
+          <mxGeometry x="2788" y="338" width="496" height="80" as="geometry"/>
+        </mxCell>
+        <mxCell id="lg3n" value="3" style="ellipse;whiteSpace=wrap;html=1;fillColor=#FF9900;strokeColor=none;fontColor=#FFFFFF;fontStyle=1;fontSize=15;fontFamily=Helvetica;" vertex="1" parent="1">
+          <mxGeometry x="2745" y="432" width="30" height="30" as="geometry"/>
+        </mxCell>
+        <mxCell id="lg3t" value="&lt;b&gt;Forward to Orchestrator&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:11px;color:#5A5A5A;'&gt;The ALB forwards the request over a new TLS connection to the Backend Orchestrator (FastAPI) in the private subnet, which owns the pipeline and accepts only signed-in sessions.&lt;/font&gt;" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontFamily=Helvetica;fontSize=13;fontColor=#232F3E;spacingLeft=2;" vertex="1" parent="1">
+          <mxGeometry x="2788" y="430" width="496" height="80" as="geometry"/>
+        </mxCell>
+        <mxCell id="lg4n" value="4" style="ellipse;whiteSpace=wrap;html=1;fillColor=#FF9900;strokeColor=none;fontColor=#FFFFFF;fontStyle=1;fontSize=15;fontFamily=Helvetica;" vertex="1" parent="1">
+          <mxGeometry x="2745" y="524" width="30" height="30" as="geometry"/>
+        </mxCell>
+        <mxCell id="lg4t" value="&lt;b&gt;Detect PII (Layer 1)&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:11px;color:#5A5A5A;'&gt;Three tiers detect PII locally, CPU only. Tier 1: GLiNER ONNX FP32 (37 labels) plus checksum-validated TC Kimlik / IBAN TR / VKN, Turkish phone, label patterns (names, user names, e-mail, IDs) and admin rules on chat text and the PDF text layer. Tier 2: PaddleOCR word boxes feed the Tier 1 detectors on scanned pages. Tier 3: Gemma 4 E2B on the Vision host labels each picture the picture finder returns. The Backend calls each host's auth middleware on :8000 with an M2M token. Documents are redacted in-zone.&lt;/font&gt;" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontFamily=Helvetica;fontSize=13;fontColor=#232F3E;spacingLeft=2;" vertex="1" parent="1">
+          <mxGeometry x="2788" y="522" width="496" height="136" as="geometry"/>
+        </mxCell>
+        <mxCell id="lg5n" value="5" style="ellipse;whiteSpace=wrap;html=1;fillColor=#FF9900;strokeColor=none;fontColor=#FFFFFF;fontStyle=1;fontSize=15;fontFamily=Helvetica;" vertex="1" parent="1">
+          <mxGeometry x="2745" y="672" width="30" height="30" as="geometry"/>
+        </mxCell>
+        <mxCell id="lg5t" value="&lt;b&gt;Tokenize + store&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:11px;color:#5A5A5A;'&gt;Vault mints deterministic HMAC tokens and holds the token map; PostgreSQL (TLS, 1-hour logins from Vault) holds rules, sessions, review queue and audit. Keys never leave Türkiye.&lt;/font&gt;" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontFamily=Helvetica;fontSize=13;fontColor=#232F3E;spacingLeft=2;" vertex="1" parent="1">
+          <mxGeometry x="2788" y="670" width="496" height="80" as="geometry"/>
+        </mxCell>
+        <mxCell id="lg6n" value="6" style="ellipse;whiteSpace=wrap;html=1;fillColor=#1D8102;strokeColor=none;fontColor=#FFFFFF;fontStyle=1;fontSize=15;fontFamily=Helvetica;" vertex="1" parent="1">
+          <mxGeometry x="2745" y="764" width="30" height="30" as="geometry"/>
+        </mxCell>
+        <mxCell id="lg6t" value="&lt;b&gt;Generate via Bedrock&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:11px;color:#5A5A5A;'&gt;Only the PII-free tokenized payload leaves Türkiye, over the AWS private network backbone (~20–30 ms) to the Bedrock interface VPC endpoint in Frankfurt (interface endpoints cannot be created in a Local Zone subnet). The Backend checks the input with Guardrails (L2), calls the model (L3 system prompt), then checks the reply with Guardrails. Default model eu.anthropic.claude-opus-4-8 (EU cross-Region inference profile).&lt;/font&gt;" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontFamily=Helvetica;fontSize=13;fontColor=#232F3E;spacingLeft=2;" vertex="1" parent="1">
+          <mxGeometry x="2788" y="762" width="496" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="lg7n" value="7" style="ellipse;whiteSpace=wrap;html=1;fillColor=#556066;strokeColor=none;fontColor=#FFFFFF;fontStyle=1;fontSize=15;fontFamily=Helvetica;" vertex="1" parent="1">
+          <mxGeometry x="2745" y="896" width="30" height="30" as="geometry"/>
+        </mxCell>
+        <mxCell id="lg7t" value="&lt;b&gt;Re-hydrate + respond&lt;/b&gt;&lt;br&gt;&lt;font style='font-size:11px;color:#5A5A5A;'&gt;The token-bearing reply returns; the orchestrator reverses tokens via Vault and returns the real answer to the user — still inside the Local Zone.&lt;/font&gt;" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontFamily=Helvetica;fontSize=13;fontColor=#232F3E;spacingLeft=2;" vertex="1" parent="1">
+          <mxGeometry x="2788" y="894" width="496" height="72" as="geometry"/>
+        </mxCell>
+        <mxCell id="legend-tiers-rule" value="" style="line;strokeWidth=1;html=1;strokeColor=#B7C4CC;" vertex="1" parent="1">
+          <mxGeometry x="2748" y="1034" width="524" height="8" as="geometry"/>
+        </mxCell>
+        <mxCell id="legend-tiers-title" value="Layer 1 detection tiers  ·  all in-zone, CPU only" style="text;html=1;align=left;verticalAlign=top;fontSize=14;fontStyle=1;fontColor=#232F3E;fontFamily=Helvetica;" vertex="1" parent="1">
+          <mxGeometry x="2748" y="1044" width="524" height="20" as="geometry"/>
+        </mxCell>
+        <mxCell id="legend-t1" value="&lt;b&gt;Tier 1 — Text&lt;/b&gt;&amp;nbsp; &lt;font style='color:#5A5A5A;'&gt;GLiNER ONNX FP32 (37 labels) plus checksum-validated TC Kimlik / IBAN TR / VKN, Turkish phone numbers, label patterns (names, user names, e-mail, IDs) and admin rules. Chat text and the PDF text layer, ~0.1 s.&lt;/font&gt;" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontFamily=Helvetica;fontSize=11;fontColor=#232F3E;" vertex="1" parent="1">
+          <mxGeometry x="2748" y="1070" width="524" height="44" as="geometry"/>
+        </mxCell>
+        <mxCell id="legend-t2" value="&lt;b&gt;Tier 2 — Document text&lt;/b&gt;&amp;nbsp; &lt;font style='color:#5A5A5A;'&gt;PaddleOCR word boxes feed the Tier 1 detectors on scanned pages, ~3 s/page.&lt;/font&gt;" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontFamily=Helvetica;fontSize=11;fontColor=#232F3E;" vertex="1" parent="1">
+          <mxGeometry x="2748" y="1118" width="524" height="32" as="geometry"/>
+        </mxCell>
+        <mxCell id="legend-t3" value="&lt;b&gt;Tier 3 — Visual PII (Vision host)&lt;/b&gt;&amp;nbsp; &lt;font style='color:#5A5A5A;'&gt;A picture finder with no model (PDF image positions, or image regions on scans) passes each picture to Gemma 4 E2B, which labels it FACE / SIGNATURE / STAMP / PHI; the whole picture is redacted. An unreadable answer or a host outage fails closed.&lt;/font&gt;" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontFamily=Helvetica;fontSize=11;fontColor=#232F3E;" vertex="1" parent="1">
+          <mxGeometry x="2748" y="1154" width="524" height="72" as="geometry"/>
+        </mxCell>
+        <mxCell id="legend-foot-rule" value="" style="line;strokeWidth=1;html=1;strokeColor=#B7C4CC;" vertex="1" parent="1">
+          <mxGeometry x="2748" y="1290" width="524" height="8" as="geometry"/>
+        </mxCell>
+        <mxCell id="legend-defense" value="&lt;b&gt;Three-layer defense:&lt;/b&gt;  L1 local detect + tokenize (Local Zone, the residency control) · L2 Bedrock Guardrails and L3 system prompt run in the Region on tokenized text and block what L1 missed. A block creates a masked review item; the admin turns it into an L1 rule or an allowlist entry; optional SNS email (metadata only)." style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontFamily=Helvetica;fontSize=11;fontColor=#5A5A5A;" vertex="1" parent="1">
+          <mxGeometry x="2748" y="1302" width="524" height="76" as="geometry"/>
+        </mxCell>
+        <mxCell id="legend-phase" value="&lt;b&gt;Sovereignty:&lt;/b&gt;  All client traffic enters and terminates in the Istanbul Local Zone. TLS ends on the in-zone ALB, with no global edge network in front of it. PII, HMAC keys &amp;amp; documents never leave the zone; Bedrock in Frankfurt only ever receives HMAC-token-keyed, PII-free text. With the default Cognito IdP, user sign-in accounts live in the eu-central-1 user pool; the Keycloak option keeps them in the zone." style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=top;fontFamily=Helvetica;fontSize=11;fontColor=#5A5A5A;" vertex="1" parent="1">
+          <mxGeometry x="2748" y="1386" width="524" height="90" as="geometry"/>
+        </mxCell>
+
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

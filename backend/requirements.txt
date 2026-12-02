@@ -1,0 +1,67 @@
+# PII Firewall orchestrator - Python 3.12
+# Pinned for reproducible prototype builds.
+
+# --- Web / API ---
+fastapi==0.141.1
+uvicorn[standard]==0.52.4
+pydantic==2.13.5
+# required by FastAPI for multipart /upload. >=0.0.31 also addresses
+# the arbitrary-file-write (CVE-2026-24486) and multipart/querystring DoS chain
+# (CVE-2026-40347, CVE-2026-42561, CVE-2026-53537..53540).
+python-multipart==0.0.32
+
+# --- Outbound HTTP ---
+# auth_middleware.py (reverse proxy -> Backend) and orchestrator/litellm_client.py
+# (LiteLLM /chat/completions POST). Preferred over stdlib urllib: requests cannot
+# dispatch file:// or other local schemes, so a URL built from configuration can
+# only ever result in an http/https request.
+# >=2.33.0 addresses insecure temp-file reuse in extract_zipped_paths (CVE-2026-25645).
+requests==2.34.2
+
+# --- AWS ---
+boto3==1.43.89                # bedrock-runtime (Converse) + S3 + SNS admin alerts
+
+# --- Admin-authored Layer 1 patterns ---
+# orchestrator/layer1_rules.py runs admin regexes with a per-call timeout, which the
+# standard library's re module cannot do. Bounded matching is the guard against a
+# pattern that backtracks catastrophically on a long document.
+regex==2026.1.15
+
+# --- Policy Rules DB + RAG Vector DB + Chat Sessions DB (PostgreSQL on the Vault host) ---
+# rulesdb/ + vectordb/ + sessionsdb/ use psycopg 3 when RULESDB_URL / VECTORDB_URL /
+# SESSIONSDB_URL are set (scripts/deploy.py wires them to PostgreSQL on the Vault host,
+# with credentials from Vault, see db_connection.py); without
+# them the clients fall back to an in-memory dev store. [binary] bundles libpq so no
+# pg_config / libpq-dev is needed on the Backend; psycopg-pool adds the optional pool.
+psycopg[binary]==3.3.5
+psycopg-pool==3.3.1
+
+# --- Auth (app-layer Cognito JWT verification; defense-in-depth) ---
+# decode and verify JWTs: RS256 (Cognito) + ES256 (ALB x-amzn-oidc-data).
+# >=2.15.0 addresses the HMAC key-confusion, PyJWKClient redirect and JWKS refresh,
+# options-mapping and nested-input advisories (CVE-2026-101917, CVE-2026-101918,
+# CVE-2026-102265..102275, CVE-2026-103001). 2.15.1 accepts the trailing Base64URL
+# padding in the ALB-signed x-amzn-oidc-data token, which 2.14.0 and 2.15.0 reject.
+pyjwt==2.15.1
+# RSA/EC signature backend required by PyJWT. >=50.0.0 ships a patched OpenSSL
+# and addresses the PKCS#7 Bleichenbacher oracle (CVE-2026-69247), path-building
+# blowup (CVE-2026-69249) and SECT-curve subgroup check (CVE-2026-26007).
+cryptography==50.0.1
+
+# --- Document redaction (Layer 1, multimodal) ---
+# image drawing / blur, PDF assembly. >=13.0.0 closes the JPEG/TIFF/OpenJPEG decoder
+# overflows, the decompression-bomb bypasses and the PDF parser recursion advisories
+# published with it. Pillow 13 needs Python >=3.11 (the hosts run 3.12).
+pillow==13.0.0
+pymupdf==1.28.2               # PDF rasterization + native word bounding boxes
+# Picture finding on raster pages (redactor/picture_candidates.py): morphology and
+# connected components. The headless wheel has no GUI dependencies.
+opencv-python-headless==4.14.0.94
+numpy==2.4.4
+
+# --- Document OCR: NOT on this host ---
+# PaddleOCR runs on the PII-Detection host (backend/ocr_service.py, installed by
+# scripts/pii-detect/ocr-setup.sh); the Backend calls it over HTTP with its M2M token
+# (redactor/remote_ocr.py) and fails a page closed when it cannot. No OCR engine, torch
+# or OCR weights are installed here. The in-process engines for unit tests and local
+# development (OCR_MODE=local) are in backend/requirements-ocr-local.txt.

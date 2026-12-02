@@ -1,0 +1,17 @@
+# Dev-only tooling for the PII Firewall prototype (NOT installed on the runtime
+# hosts). Kept separate from backend/requirements.txt.
+#
+#   python3 -m pip install -r scripts/requirements-dev.txt
+#
+# Regenerate the Use Cases sample documents (static/samples/*.pdf):
+#   python3 scripts/generate_samples.py
+
+# Sample-document generator (scripts/generate_samples.py). Needs a Unicode TTF
+# on the system for Turkish glyphs (macOS Arial / Linux DejaVu are auto-found).
+fpdf2==2.8.8
+
+# The ALB test certificate: scripts/deploy.py generates a throwaway self-signed
+# certificate on the deploy machine with this library (or the openssl CLI). The
+# database and Vault certificates are issued on the Vault host (scripts/vault/tls.sh).
+# Pinned to match backend/requirements.txt.
+cryptography==50.0.1
