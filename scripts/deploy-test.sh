@@ -285,7 +285,7 @@ echo ${b64} | base64 -d | tar xzf - -C /opt/pii-firewall/backend; \
 dnf install -y python3.12 python3.12-pip >/dev/null 2>&1 || dnf install -y python3 python3-pip >/dev/null 2>&1; \
 python3.12 -m venv /opt/pii-firewall/venv 2>/dev/null || python3 -m venv /opt/pii-firewall/venv; \
 /opt/pii-firewall/venv/bin/pip install -q --upgrade pip; \
-/opt/pii-firewall/venv/bin/pip install -q fastapi==0.115.6 uvicorn[standard]==0.34.0 pydantic==2.10.4 python-multipart==0.0.20 boto3==1.35.90 pyjwt==2.15.1 cryptography==44.0.0; \
+/opt/pii-firewall/venv/bin/pip install -q fastapi==0.165.0 uvicorn[standard]==0.55.0 pydantic==2.14.4 python-multipart==0.0.34 boto3==1.44.15 pyjwt==2.15.1 cryptography==50.0.2; \
 systemctl daemon-reload; \
 systemctl restart pii-firewall.service; \
 sleep 3; \

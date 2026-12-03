@@ -5,16 +5,20 @@
 
 WHY THIS FILE EXISTS
 --------------------
-Dependabot reads the requirements files of the directory an entry points at and does
-not descend into subdirectories, so a requirements file in a new directory is only
-offered updates once the config names that directory. A directory that is tracked but
-holds no requirements file is just as wrong: Dependabot reports it as a configuration
+Dependabot reads the requirements files of the directory an entry points at and of its
+subdirectories, so one entry covers a whole subtree: the ``/scripts`` entry reaches
+both ``scripts/requirements-dev.txt`` and ``scripts/pii-detect/ocr-requirements.txt``.
+A requirements file outside every tracked subtree is offered no updates at all, and a
+file reachable from two entries is offered the same update twice, so each one is
+reachable from exactly one entry. A directory that is tracked but holds no requirements
+file anywhere beneath it is just as wrong: Dependabot reports it as a configuration
 problem.
 
 The paddlepaddle check is the second half of the pin in
 ``scripts/pii-detect/ocr-requirements.txt``: oneDNN is enabled and the 3.2 line
-supports it, so a directory that pins paddlepaddle must also hold the 3.3 line back,
-and that hold must stay the only ignore entry in the file.
+supports it, so every entry that can reach a file pinning paddlepaddle -- in its own
+directory or in a subdirectory -- must also hold the 3.3 line back, and that hold must
+stay the only ignore entry in the file.
 
 No network: the config and the requirements files are read from the tree.
 """
@@ -29,15 +33,15 @@ import yaml
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CONFIG = _REPO_ROOT / ".github" / "dependabot.yml"
 
-# Every requirements file the tree installs from, by the directory Dependabot sees.
+# Every requirements file the tree installs from, by the entry directory whose subtree
+# holds it (paths relative to that directory, so a subdirectory is spelled out).
 TRACKED_FILES = {
     "/backend": ["requirements.txt", "requirements-ocr-local.txt"],
-    "/scripts/pii-detect": ["ocr-requirements.txt"],
-    "/scripts": ["requirements-dev.txt"],
+    "/scripts": ["requirements-dev.txt", "pii-detect/ocr-requirements.txt"],
     "/tests/e2e": ["requirements-e2e.txt"],
 }
 # The version of paddlepaddle the OCR engines run with is in the 3.2 line, so the 3.3
-# line is held back wherever paddlepaddle is pinned.
+# line is held back on every entry that can reach a file pinning it.
 HELD_BACK = ">=3.3"
 
 
@@ -59,11 +63,17 @@ def pip_entries(config) -> Dict[str, Dict]:
     return entries
 
 
-def _pinned_packages(directory: str, names: List[str]) -> List[str]:
-    """The package names pinned or required in one directory's requirements files."""
+def _requirements_files(directory: str) -> List[Path]:
+    """Every requirements file one entry reads: its own directory's and its subtree's."""
+    root = _REPO_ROOT / directory.lstrip("/")
+    return sorted(path for path in root.rglob("*requirements*.txt")
+                  if ".git" not in path.parts and "node_modules" not in path.parts)
+
+
+def _pinned_packages(paths: List[Path]) -> List[str]:
+    """The package names pinned or required in a set of requirements files."""
     packages = []
-    for name in names:
-        path = _REPO_ROOT / directory.lstrip("/") / name
+    for path in paths:
         for line in path.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if line and not line.startswith(("#", "-")):
@@ -87,23 +97,24 @@ def test_every_directory_with_a_requirements_file_is_tracked(pip_entries):
     assert sorted(pip_entries) == sorted(TRACKED_FILES)
 
 
-def test_every_tracked_directory_holds_the_requirements_files_it_is_tracked_for():
+def test_every_tracked_entry_reaches_exactly_the_files_it_is_tracked_for():
     for directory, names in TRACKED_FILES.items():
-        for name in names:
-            assert (_REPO_ROOT / directory.lstrip("/") / name).is_file(), \
-                f"{directory}/{name} is not in the tree"
+        root = _REPO_ROOT / directory.lstrip("/")
+        reachable = {path.relative_to(root).as_posix()
+                     for path in _requirements_files(directory)}
+        assert reachable == set(names), directory
 
 
-def test_no_other_directory_holds_a_requirements_file():
-    """A requirements file outside the tracked directories needs its own entry."""
-    tracked = set(TRACKED_FILES)
-    found = set()
+def test_every_requirements_file_is_reachable_from_exactly_one_entry(pip_entries):
+    """A file no entry reaches is offered no updates, and a file two entries reach is
+    offered the same update twice."""
     for path in _REPO_ROOT.rglob("*requirements*.txt"):
         if ".git" in path.parts or "node_modules" in path.parts:
             continue
-        relative = path.parent.relative_to(_REPO_ROOT).as_posix()
-        found.add("/" if relative == "." else "/" + relative)
-    assert found == tracked, f"untracked requirements directories: {sorted(found - tracked)}"
+        reaching = sorted(directory for directory in pip_entries
+                          if path in _requirements_files(directory))
+        assert len(reaching) == 1, \
+            f"{path.relative_to(_REPO_ROOT)} is reached by {reaching or 'no entry'}"
 
 
 def test_the_root_declares_no_dependencies_to_track():
@@ -132,15 +143,16 @@ def test_every_entry_groups_its_minor_and_patch_updates(pip_entries, directory):
     assert sorted(group["update-types"]) == ["minor", "patch"]
 
 
-@pytest.mark.parametrize("directory, names", sorted(TRACKED_FILES.items()))
-def test_paddlepaddle_is_held_back_where_it_is_pinned(pip_entries, directory, names):
-    ignored = {entry["dependency-name"]: entry["versions"]
-               for entry in pip_entries[directory].get("ignore") or []}
-    if "paddlepaddle" in _pinned_packages(directory, names):
-        assert ignored.get("paddlepaddle") == [HELD_BACK], \
-            f"{directory} pins paddlepaddle without holding the 3.3 line back"
-    else:
-        assert "paddlepaddle" not in ignored
+def test_paddlepaddle_is_held_back_on_every_entry_that_can_reach_a_pin(pip_entries):
+    """Every entry whose subtree holds a file pinning paddlepaddle carries the hold."""
+    for directory, entry in sorted(pip_entries.items()):
+        ignored = {ignore["dependency-name"]: ignore["versions"]
+                   for ignore in entry.get("ignore") or []}
+        if "paddlepaddle" in _pinned_packages(_requirements_files(directory)):
+            assert ignored.get("paddlepaddle") == [HELD_BACK], \
+                f"{directory} reaches a paddlepaddle pin without holding the 3.3 line back"
+        else:
+            assert "paddlepaddle" not in ignored, directory
 
 
 def test_the_held_back_line_is_the_one_the_ocr_service_pins():

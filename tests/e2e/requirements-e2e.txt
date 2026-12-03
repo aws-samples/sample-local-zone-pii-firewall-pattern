@@ -7,10 +7,10 @@
 # AWS CLI v2 on the machine running the tests: user-facing tests go to the public
 # entry point over HTTPS, and host checks go through SSM Run Command.
 
-pytest>=8.3,<10
+pytest>=9.2.0,<10
 # >=2.33.0 avoids the insecure temp-file reuse in extract_zipped_paths (CVE-2026-25645).
 requests>=2.34.2
-boto3>=1.43
+boto3>=1.44.15
 # Cognito SRP auth (the app clients only allow USER_SRP_AUTH; the ALB client
 # also has a secret, so SECRET_HASH is required — pycognito handles both).
 pycognito>=2024.5.1
@@ -20,8 +20,8 @@ Pillow>=13.0.0
 # Used to synthesize the PII-bearing test PDF for the /upload document test. The
 # fixture uses the new_x/new_y cell API, which replaced ln= in 2.7.0. Same library
 # scripts/generate_samples.py builds the static samples with.
-fpdf2>=2.8.4,<3
+fpdf2>=2.9.0,<3
 # Reads back the text layer and word boxes of both the fixture and the redacted
 # result, so the upload test can assert PII is actually gone rather than trusting
 # the job's own summary.
-PyMuPDF>=1.26.0
+PyMuPDF>=2.2

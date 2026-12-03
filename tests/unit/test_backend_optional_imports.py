@@ -46,10 +46,18 @@ def test_rasterising_without_pymupdf_raises_a_runtime_error_naming_pymupdf(monke
         redact._load_fitz()
 
 
-def test_the_pymupdf_module_name_is_used_when_fitz_is_absent(monkeypatch):
+def test_pymupdf_is_imported_under_its_own_name(monkeypatch):
+    """PyMuPDF 2 warns that the ``fitz`` alias is on its way out, so it is second."""
     fake = types.ModuleType("pymupdf")
-    _block(monkeypatch, "fitz")
     monkeypatch.setitem(sys.modules, "pymupdf", fake)
+    monkeypatch.setitem(sys.modules, "fitz", types.ModuleType("fitz"))
+    assert redact._load_fitz() is fake
+
+
+def test_the_fitz_alias_is_used_when_pymupdf_is_absent(monkeypatch):
+    fake = types.ModuleType("fitz")
+    _block(monkeypatch, "pymupdf")
+    monkeypatch.setitem(sys.modules, "fitz", fake)
     assert redact._load_fitz() is fake
 
 

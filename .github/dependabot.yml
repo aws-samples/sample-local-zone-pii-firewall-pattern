@@ -4,17 +4,21 @@
 # Weekly Dependabot version updates for the Python dependencies of this sample.
 # https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference
 #
-# One "pip" entry per directory that holds requirements files: Dependabot reads every
-# requirements file in the directory an entry points at and does not descend into
-# subdirectories, so each directory gets its own entry. pyproject.toml carries the test
-# configuration and declares no dependencies, so there is nothing to track in the root.
+# One "pip" entry per subtree that holds requirements files: Dependabot reads every
+# requirements file in the directory an entry points at AND in its subdirectories, so
+# the "/scripts" entry below covers both scripts/requirements-dev.txt and
+# scripts/pii-detect/ocr-requirements.txt. A second entry for a subdirectory of an
+# entry already listed would offer the same file twice, so each requirements file is
+# reachable from exactly one entry. pyproject.toml carries the test configuration and
+# declares no dependencies, so there is nothing to track in the root.
 #
 # Each entry groups its minor and patch updates into one pull request; a major update
 # gets its own pull request, so a breaking change is reviewed on its own.
 #
-# Dependabot alerts are reported independently of this file. The one ignore entry below
-# limits the pull requests Dependabot opens to versions below paddlepaddle 3.3, for that
-# dependency only; every other dependency, and paddlepaddle inside the 3.2 line, is
+# Dependabot alerts are reported independently of this file. The ignore entries below
+# limit the pull requests Dependabot opens to versions below paddlepaddle 3.3, for that
+# dependency only, and they sit on every entry that can reach a file pinning
+# paddlepaddle; every other dependency, and paddlepaddle inside the 3.2 line, is
 # offered as usual.
 version: 2
 updates:
@@ -40,25 +44,9 @@ updates:
       - dependency-name: "paddlepaddle"
         versions: [">=3.3"]
 
-  # OCR service on the PII-Detection host: ocr-requirements.txt.
-  - package-ecosystem: "pip"
-    directory: "/scripts/pii-detect"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "06:00"
-      timezone: "Etc/UTC"
-    open-pull-requests-limit: 5
-    groups:
-      ocr-service-minor-and-patch:
-        update-types: ["minor", "patch"]
-    ignore:
-      # Same line as the Backend entry above: oneDNN is enabled and paddlepaddle 3.2.2
-      # supports it, and ocr-setup.sh checks the installed version against this pin.
-      - dependency-name: "paddlepaddle"
-        versions: [">=3.3"]
-
-  # Operator tooling, not installed on the hosts: requirements-dev.txt.
+  # Operator tooling, not installed on the hosts (requirements-dev.txt), and the OCR
+  # service on the PII-Detection host (pii-detect/ocr-requirements.txt), which this
+  # entry reaches as a subdirectory of /scripts.
   - package-ecosystem: "pip"
     directory: "/scripts"
     schedule:
@@ -68,8 +56,14 @@ updates:
       timezone: "Etc/UTC"
     open-pull-requests-limit: 5
     groups:
-      dev-tooling-minor-and-patch:
+      scripts-minor-and-patch:
         update-types: ["minor", "patch"]
+    ignore:
+      # Same line as the Backend entry above: ocr-requirements.txt in this subtree
+      # pins paddlepaddle 3.2.2 because oneDNN is enabled, and ocr-setup.sh checks the
+      # installed version against that pin.
+      - dependency-name: "paddlepaddle"
+        versions: [">=3.3"]
 
   # End-to-end suite, run from the operator machine: requirements-e2e.txt.
   - package-ecosystem: "pip"

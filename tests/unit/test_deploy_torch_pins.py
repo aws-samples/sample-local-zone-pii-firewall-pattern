@@ -15,6 +15,12 @@ adding gigabytes to every deploy.
 The Gemma tag is checked for the same class of reason -- deploy.py pulls it onto the VL
 host, and ``litellm_client.py`` names it as its default model, so a mismatch means the
 Backend asks for a model nobody pulled.
+
+Three other installers name a version of a Backend dependency directly instead of
+reading requirements.txt: deploy.py's psycopg specs (installed into the Backend venv
+after requirements.txt, so they decide which psycopg the Backend ends up with),
+deploy-test.sh's optional bootstrap, and the inference-auth middleware's token
+libraries. Each is checked against the pin in requirements.txt here.
 """
 from __future__ import annotations
 
@@ -46,6 +52,8 @@ def _pin(requirement: str) -> str:
 
 _OCR_LOCAL = _REPO_ROOT / "backend" / "requirements-ocr-local.txt"
 _OCR_HOST = _REPO_ROOT / "scripts" / "pii-detect" / "ocr-requirements.txt"
+_DEPLOY_TEST = _REPO_ROOT / "scripts" / "deploy-test.sh"
+_MIDDLEWARE_INSTALL = _REPO_ROOT / "scripts" / "inference-auth" / "install.sh"
 _OCR_AND_TORCH = ("torch", "torchvision", "easyocr", "paddleocr", "paddlepaddle",
                   "paddlex")
 
@@ -151,3 +159,34 @@ def test_nothing_pins_paddlepaddle_3_3():
             sorted((_REPO_ROOT / "scripts").rglob("*requirements*.txt")):
         text = path.read_text()
         assert not re.search(r"paddlepaddle\s*[=~<>!]=?\s*3\.3", text), path.name
+
+
+def test_the_psycopg_specs_match_the_backend_requirements():
+    """deploy.py installs these two into the Backend venv after requirements.txt, so
+    they decide which psycopg the Backend runs with."""
+    body = _DEPLOY.read_text()
+    for requirement in ("psycopg[binary]", "psycopg-pool"):
+        spec = _pin(requirement)
+        assert f'"{spec}"' in body, spec
+
+
+def test_the_deploy_test_bootstrap_pins_the_backend_versions():
+    """deploy-test.sh's optional bootstrap installs a subset of the Backend's
+    dependencies by name and version; each one names the pin requirements.txt carries."""
+    lines = [line for line in _DEPLOY_TEST.read_text().splitlines()
+             if "pip install" in line and "==" in line]
+    assert len(lines) == 1, lines
+    specs = [token.strip(";") for token in lines[0].split() if "==" in token]
+    assert len(specs) >= 5, specs
+    for spec in specs:
+        assert spec == _pin(spec.split("==")[0]), spec
+
+
+def test_the_middleware_install_pins_the_backend_token_libraries():
+    """The inference-auth middleware verifies the same tokens as the Backend, with the
+    same PyJWT and cryptography: 2.15.1 accepts the padded ALB token."""
+    body = _MIDDLEWARE_INSTALL.read_text()
+    for variable, requirement in (("PYJWT_VERSION", "pyjwt"),
+                                  ("CRYPTOGRAPHY_VERSION", "cryptography")):
+        version = _pin(requirement).split("==")[1]
+        assert f'{variable}="${{{variable}:-{version}}}"' in body, variable

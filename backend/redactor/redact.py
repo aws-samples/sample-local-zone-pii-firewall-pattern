@@ -37,8 +37,9 @@ Fail closed: a page the visual path was needed for, whose call failed, is not
 published (:class:`PageUnverifiable`).
 
 The visual path does not depend on the text path's output, so it is dispatched before
-OCR begins and joined after detection. A page therefore costs about
-``max(ocr + detect, vision)``.
+OCR begins and joined after OCR. The text detector runs after the join, because words
+inside pictures that are redacted whole are left out of the page text first. A page
+therefore costs about ``max(ocr, vision) + detect``.
 
 Cost: a page with a text layer needs no OCR at all. On a page without one, OCR is the
 bulk of the text path: about 3 s per page on the c7i.2xlarge (measured) for a 200-DPI
@@ -383,13 +384,18 @@ def _load_pil():
 
 
 def _load_fitz():
-    try:
-        import fitz  # PyMuPDF
+    """Return the PyMuPDF module.
 
-        return fitz
+    PyMuPDF is imported under its own name; ``fitz``, the alias older distributions
+    publish it under, is the fallback. PyMuPDF 2 warns that the alias is on its way out.
+    """
+    try:
+        import pymupdf
+
+        return pymupdf
     except ImportError:
         try:
-            import pymupdf as fitz  # newer PyMuPDF distributions
+            import fitz  # the alias of older PyMuPDF distributions
 
             return fitz
         except ImportError as exc:
@@ -1290,7 +1296,7 @@ def _call_visual_detector_checked(
     """Run ``visual_detector``, absorbing the errors a vision call raises. Returns
     ``(findings, succeeded, failure reason)``.
 
-    Runs off the main thread so the model call overlaps OCR + detection, so it reports
+    Runs off the main thread so the model call overlaps OCR, so it reports
     a failure instead of raising it. ``succeeded`` is what lets :func:`redact_document`
     tell "the model looked and found nothing" from "the model never looked": a page
     the gate sent to vision is unverifiable when the call failed (see
@@ -1343,6 +1349,83 @@ def _unplaced_visual(visual: Sequence[dict]) -> List[str]:
         if not boxes:
             out.append(str(item.get("type") or "OTHER"))
     return out
+
+
+def _visual_treatment(item: Mapping[str, object],
+                      policy_resolver: Optional[PolicyResolver]) -> str:
+    """How a visual finding is drawn: an unreadable picture answer carries its own
+    treatment (a black box); everything else follows the image action of its type."""
+    treatment = item.get("treatment")
+    if treatment:
+        return str(treatment)
+    return _treatment_for(item.get("type"), policy_resolver)
+
+
+def redacted_picture_boxes(visual: Sequence[Mapping[str, object]],
+                           policy_resolver: Optional[PolicyResolver] = None) -> List[BBox]:
+    """The boxes of the pictures that are redacted whole (blurred or boxed) on a page.
+
+    These are exactly the visual boxes drawn on the page: a picture whose type has an
+    'ignore' image action is not redacted and is not returned. The redactions of
+    pictures found twice (an image upload checked as a region and as the whole image)
+    are all returned; together they cover the same pixels as the merged pictures of
+    ``orchestrator.picture_refs.distinct_redacted``. A malformed box is left out, so
+    it can never hide a word.
+    """
+    boxes: List[BBox] = []
+    for item in visual:
+        if _visual_treatment(item, policy_resolver) == TREATMENT_SKIP:
+            continue
+        for box in item.get("boxes") or []:  # type: ignore[union-attr]
+            try:
+                boxes.append(to_bbox(box))
+            except (TypeError, ValueError):
+                continue
+    return boxes
+
+
+def _inside(word: BBox, cover: BBox) -> bool:
+    """True when the whole word box lies inside ``cover`` (edges included)."""
+    return (cover[0] <= word[0] and cover[1] <= word[1]
+            and word[2] <= cover[2] and word[3] <= cover[3])
+
+
+def words_outside_pictures(words: Sequence[Word], text: str,
+                           covers: Sequence[BBox]) -> Tuple[List[Word], str, int]:
+    """``(words, text, dropped)``: the page's words and text without the words that
+    lie inside a redacted picture.
+
+    A word is dropped only when its WHOLE box lies inside one redacted picture box,
+    so no word with a visible part ever leaves the page text: a word that straddles a
+    picture edge stays and is checked (and boxed when it is PII) like any other. The
+    kept words keep their order, their boxes and their confidence; the text is
+    rebuilt from them with the joiner the page text had between them (a line break
+    when any lay between them, otherwise a space), and offsets index the new text.
+    When nothing is dropped the inputs are returned unchanged.
+    """
+    if not covers or not words:
+        return list(words), text, 0
+    keep = [not any(_inside(word.bbox, cover) for cover in covers) for word in words]
+    dropped = keep.count(False)
+    if not dropped:
+        return list(words), text, 0
+    kept: List[Word] = []
+    parts: List[str] = []
+    cursor = 0
+    previous_end: Optional[int] = None
+    for word, keep_it in zip(words, keep):
+        if not keep_it:
+            continue
+        token = text[word.start:word.end] or word.text
+        if previous_end is not None:
+            parts.append("\n" if "\n" in text[previous_end:word.start] else " ")
+            cursor += 1
+        kept.append(Word(text=word.text, bbox=word.bbox, start=cursor,
+                         end=cursor + len(token), confidence=word.confidence))
+        parts.append(token)
+        cursor += len(token)
+        previous_end = word.end
+    return kept, "".join(parts), dropped
 
 
 # --------------------------------------------------------------------------
@@ -1840,7 +1923,10 @@ def redact_document(
     :func:`vision_needed_upfront`): no text layer, or an embedded raster image at least
     :data:`_MIN_FACE_IMAGE_PX` on both sides. It is dispatched before OCR, so it runs
     concurrently with the text path and the page costs about
-    ``max(ocr + detect, vision)``. ``vision_policy`` overrides that gate wholesale (see
+    ``max(ocr, vision) + detect``: the text detector runs after the page's visual
+    detection is joined, because the words inside pictures that are redacted whole
+    are left out of the page text first (see below). ``vision_policy`` overrides that
+    gate wholesale (see
     :class:`VisionPolicy`), which is what the OCR-only / VLM-only comparison modes use.
     ``vision_page_concurrency`` (at least 1) is how many pages' visual detection runs at
     once: page ``i`` and the next ``vision_page_concurrency - 1`` pages are dispatched
@@ -1883,6 +1969,15 @@ def redact_document(
     Entity offsets are relative to the joined full-document ``text``. Visual entities
     have no offsets and carry ``"boxes"`` instead. Picture descriptions are returned
     only in :attr:`RedactionResult.pictures`.
+
+    Text inside a picture that is redacted whole is not page text. A word whose box
+    lies entirely inside the box of a picture that is blurred or boxed (an unreadable
+    answer's black box included) is covered on the published page, so it is left out
+    of the page's words and text before the text detector runs (see
+    :func:`words_outside_pictures`): it is in neither ``text`` nor ``entities``, and
+    so never reaches Layers 1, 2 or 3. This applies to OCR text and to a PDF text
+    layer alike. Words partly outside every redacted picture, words on pages without
+    redacted pictures and words inside pictures left unredacted stay.
     """
     pages = rasterize(data, content_type, dpi=dpi)
     _notify_progress(progress, "reading", 1, 1)
@@ -1967,7 +2062,7 @@ def redact_document(
             page_started = time.time()
 
             # Dispatch the slow path FIRST, for this page and the next
-            # ``page_workers - 1``, so it overlaps OCR and detection.
+            # ``page_workers - 1``, so it overlaps OCR (and the other pages' detection).
             while dispatched < min(len(pages), index + page_workers):
                 dispatch(dispatched)
                 dispatched += 1
@@ -2004,16 +2099,11 @@ def redact_document(
                 else:
                     logger.warning("OCR found no text on page %d.", index)
 
-            entities: List[dict] = []
-            if page.text.strip():
-                entities = [
-                    {**dict(entity), "source": page.text_source}
-                    for entity in detector(page.text)
-                ]
             text_path_done = time.time()
-            _notify_progress(progress, "text", index + 1, len(pages))
 
-            # Join the vision call. Everything above overlapped with it.
+            # Join the vision call. Everything above overlapped with it. It is joined
+            # before the text detector runs, because the words inside pictures that
+            # are redacted whole are left out of the page text (below).
             visual: List[dict] = []
             described: List[dict] = []
             vision_ok = False
@@ -2027,9 +2117,9 @@ def redact_document(
                     _visual_counts(visual),
                 )
                 logger.info(
-                    "Page %d took %.1fs: text path %.1fs, then %.1fs waiting for "
-                    "visual detection.", index, time.time() - page_started,
-                    text_path_done - page_started, time.time() - text_path_done,
+                    "Page %d: text read in %.1fs, then %.1fs waiting for visual "
+                    "detection.", index, text_path_done - page_started,
+                    time.time() - text_path_done,
                 )
 
             # No fail-open when vision was needed. The gate sends a page to the vision
@@ -2063,6 +2153,28 @@ def redact_document(
                     why = "it has no text layer, OCR read no text, and the vision model call failed"
                 logger.warning("Page %d fails as unverifiable: %s.", index, why)
                 raise PageUnverifiable(index, why)
+
+            # Text read inside a picture that is redacted whole (blurred, or boxed,
+            # including the black box of an unreadable answer) is covered on the
+            # published page, so it is not page text: the detector, the document
+            # text and Layers 2 and 3 never see it. Text outside those pictures, and
+            # text inside pictures left unredacted, stays.
+            page.words, page.text, hidden = words_outside_pictures(
+                page.words, page.text, redacted_picture_boxes(visual, policy_resolver))
+            if hidden:
+                logger.info(
+                    "Page %d: %d word(s) inside redacted pictures left out of the page "
+                    "text (%d word(s) kept).", index, hidden, len(page.words),
+                )
+
+            entities: List[dict] = []
+            if page.text.strip():
+                entities = [
+                    {**dict(entity), "source": page.text_source}
+                    for entity in detector(page.text)
+                ]
+            logger.info("Page %d took %.1fs.", index, time.time() - page_started)
+            _notify_progress(progress, "text", index + 1, len(pages))
 
             if not entities and not visual:
                 logger.info(
@@ -2164,10 +2276,7 @@ def redact_document(
         )
         skipped_visual = 0
         for item in visual:
-            # An unreadable picture answer carries its own treatment (a black box);
-            # everything else follows the image action of its type.
-            treatment = item.get("treatment") or _treatment_for(item.get("type"),
-                                                                policy_resolver)
+            treatment = _visual_treatment(item, policy_resolver)
             if treatment == TREATMENT_SKIP:
                 skipped_visual += 1
                 continue

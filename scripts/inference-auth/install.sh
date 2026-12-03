@@ -93,7 +93,7 @@ LOG_SAFETY_SRC="${LOG_SAFETY_SRC:-$(dirname "$MIDDLEWARE_SRC")/log_safety.py}"
 # Pinned to match backend/requirements.txt: a Cognito token is now the ONLY
 # accepted credential, so the middleware refuses to start without these.
 PYJWT_VERSION="${PYJWT_VERSION:-2.15.1}"
-CRYPTOGRAPHY_VERSION="${CRYPTOGRAPHY_VERSION:-50.0.1}"
+CRYPTOGRAPHY_VERSION="${CRYPTOGRAPHY_VERSION:-50.0.2}"
 
 ENV_FILE=/etc/pii-firewall-auth.env
 UNIT_FILE=/etc/systemd/system/pii-firewall-auth.service

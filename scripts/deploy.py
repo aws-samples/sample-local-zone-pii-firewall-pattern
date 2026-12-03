@@ -709,8 +709,8 @@ PGVECTOR_SCRIPT = REPO_ROOT / "scripts" / "postgres" / "pgvector.sh"
 PGVECTOR_REMOTE = f"{REMOTE_STAGE_DIR}/postgres/pgvector.sh"
 # psycopg (v3) is installed into the Backend venv so RulesDBClient/VectorDBClient
 # can use PostgreSQL; pinned to match backend/requirements.txt.
-PSYCOPG_SPEC = "psycopg[binary]==3.2.4"
-PSYCOPG_POOL_SPEC = "psycopg-pool==3.2.4"
+PSYCOPG_SPEC = "psycopg[binary]==3.3.9"
+PSYCOPG_POOL_SPEC = "psycopg-pool==3.3.3"
 
 TOTAL_STEPS = 16
 

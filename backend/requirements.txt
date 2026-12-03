@@ -2,13 +2,13 @@
 # Pinned for reproducible prototype builds.
 
 # --- Web / API ---
-fastapi==0.141.1
-uvicorn[standard]==0.52.4
-pydantic==2.13.5
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+pydantic==2.14.4
 # required by FastAPI for multipart /upload. >=0.0.31 also addresses
 # the arbitrary-file-write (CVE-2026-24486) and multipart/querystring DoS chain
 # (CVE-2026-40347, CVE-2026-42561, CVE-2026-53537..53540).
-python-multipart==0.0.32
+python-multipart==0.0.34
 
 # --- Outbound HTTP ---
 # auth_middleware.py (reverse proxy -> Backend) and orchestrator/litellm_client.py
@@ -19,13 +19,13 @@ python-multipart==0.0.32
 requests==2.34.2
 
 # --- AWS ---
-boto3==1.43.89                # bedrock-runtime (Converse) + S3 + SNS admin alerts
+boto3==1.44.15                # bedrock-runtime (Converse) + S3 + SNS admin alerts
 
 # --- Admin-authored Layer 1 patterns ---
 # orchestrator/layer1_rules.py runs admin regexes with a per-call timeout, which the
 # standard library's re module cannot do. Bounded matching is the guard against a
 # pattern that backtracks catastrophically on a long document.
-regex==2026.1.15
+regex==2026.11.30
 
 # --- Policy Rules DB + RAG Vector DB + Chat Sessions DB (PostgreSQL on the Vault host) ---
 # rulesdb/ + vectordb/ + sessionsdb/ use psycopg 3 when RULESDB_URL / VECTORDB_URL /
@@ -33,8 +33,8 @@ regex==2026.1.15
 # with credentials from Vault, see db_connection.py); without
 # them the clients fall back to an in-memory dev store. [binary] bundles libpq so no
 # pg_config / libpq-dev is needed on the Backend; psycopg-pool adds the optional pool.
-psycopg[binary]==3.3.5
-psycopg-pool==3.3.1
+psycopg[binary]==3.3.9
+psycopg-pool==3.3.3
 
 # --- Auth (app-layer Cognito JWT verification; defense-in-depth) ---
 # decode and verify JWTs: RS256 (Cognito) + ES256 (ALB x-amzn-oidc-data).
@@ -46,18 +46,18 @@ pyjwt==2.15.1
 # RSA/EC signature backend required by PyJWT. >=50.0.0 ships a patched OpenSSL
 # and addresses the PKCS#7 Bleichenbacher oracle (CVE-2026-69247), path-building
 # blowup (CVE-2026-69249) and SECT-curve subgroup check (CVE-2026-26007).
-cryptography==50.0.1
+cryptography==50.0.2
 
 # --- Document redaction (Layer 1, multimodal) ---
 # image drawing / blur, PDF assembly. >=13.0.0 closes the JPEG/TIFF/OpenJPEG decoder
 # overflows, the decompression-bomb bypasses and the PDF parser recursion advisories
 # published with it. Pillow 13 needs Python >=3.11 (the hosts run 3.12).
 pillow==13.0.0
-pymupdf==1.28.2               # PDF rasterization + native word bounding boxes
+pymupdf==2.2                  # PDF rasterization + native word bounding boxes
 # Picture finding on raster pages (redactor/picture_candidates.py): morphology and
 # connected components. The headless wheel has no GUI dependencies.
-opencv-python-headless==4.14.0.94
-numpy==2.4.4
+opencv-python-headless==5.1.0.95
+numpy==2.5.5
 
 # --- Document OCR: NOT on this host ---
 # PaddleOCR runs on the PII-Detection host (backend/ocr_service.py, installed by
