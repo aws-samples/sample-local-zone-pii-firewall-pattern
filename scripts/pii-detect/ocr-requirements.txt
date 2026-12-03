@@ -11,6 +11,6 @@ paddleocr==3.7.0
 # which this service pins. With oneDNN on, a page takes about 3 s on the c7i.2xlarge
 # (measured) and the words match the oneDNN-off output. ocr-setup.sh checks the
 # installed version against this pin.
-paddlepaddle==3.2.2
+paddlepaddle==3.3.1
 # Decodes the page image the Backend sends. Same pin as backend/requirements.txt.
 pillow==13.0.0
