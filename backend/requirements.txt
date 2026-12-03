@@ -56,7 +56,7 @@ pillow==13.0.0
 pymupdf==1.28.2               # PDF rasterization + native word bounding boxes
 # Picture finding on raster pages (redactor/picture_candidates.py): morphology and
 # connected components. The headless wheel has no GUI dependencies.
-opencv-python-headless==4.14.0.94
+opencv-python-headless==5.1.0.95
 numpy==2.4.4
 
 # --- Document OCR: NOT on this host ---
