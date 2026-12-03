@@ -20,7 +20,7 @@ Pillow>=13.0.0
 # Used to synthesize the PII-bearing test PDF for the /upload document test. The
 # fixture uses the new_x/new_y cell API, which replaced ln= in 2.7.0. Same library
 # scripts/generate_samples.py builds the static samples with.
-fpdf2>=2.8.4,<3
+fpdf2>=2.9.0,<3
 # Reads back the text layer and word boxes of both the fixture and the redacted
 # result, so the upload test can assert PII is actually gone rather than trusting
 # the job's own summary.
