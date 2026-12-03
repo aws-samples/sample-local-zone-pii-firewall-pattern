@@ -7,7 +7,7 @@
 # AWS CLI v2 on the machine running the tests: user-facing tests go to the public
 # entry point over HTTPS, and host checks go through SSM Run Command.
 
-pytest>=8.3,<10
+pytest>=9.2.0,<10
 # >=2.33.0 avoids the insecure temp-file reuse in extract_zipped_paths (CVE-2026-25645).
 requests>=2.34.2
 boto3>=1.43
