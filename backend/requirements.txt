@@ -53,7 +53,7 @@ cryptography==50.0.1
 # overflows, the decompression-bomb bypasses and the PDF parser recursion advisories
 # published with it. Pillow 13 needs Python >=3.11 (the hosts run 3.12).
 pillow==13.0.0
-pymupdf==1.28.2               # PDF rasterization + native word bounding boxes
+pymupdf==2.2               # PDF rasterization + native word bounding boxes
 # Picture finding on raster pages (redactor/picture_candidates.py): morphology and
 # connected components. The headless wheel has no GUI dependencies.
 opencv-python-headless==4.14.0.94
