@@ -14,4 +14,4 @@ fpdf2==2.9.0
 # certificate on the deploy machine with this library (or the openssl CLI). The
 # database and Vault certificates are issued on the Vault host (scripts/vault/tls.sh).
 # Pinned to match backend/requirements.txt.
-cryptography==50.0.2
+cryptography==51.0.1
