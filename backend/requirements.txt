@@ -2,7 +2,7 @@
 # Pinned for reproducible prototype builds.
 
 # --- Web / API ---
-fastapi==0.165.0
+fastapi==0.165.1
 uvicorn[standard]==0.55.0
 pydantic==2.14.4
 # required by FastAPI for multipart /upload. >=0.0.31 also addresses
@@ -19,13 +19,13 @@ python-multipart==0.0.34
 requests==2.34.2
 
 # --- AWS ---
-boto3==1.44.15                # bedrock-runtime (Converse) + S3 + SNS admin alerts
+boto3==1.44.18                # bedrock-runtime (Converse) + S3 + SNS admin alerts
 
 # --- Admin-authored Layer 1 patterns ---
 # orchestrator/layer1_rules.py runs admin regexes with a per-call timeout, which the
 # standard library's re module cannot do. Bounded matching is the guard against a
 # pattern that backtracks catastrophically on a long document.
-regex==2026.11.30
+regex==2026.12.2
 
 # --- Policy Rules DB + RAG Vector DB + Chat Sessions DB (PostgreSQL on the Vault host) ---
 # rulesdb/ + vectordb/ + sessionsdb/ use psycopg 3 when RULESDB_URL / VECTORDB_URL /
