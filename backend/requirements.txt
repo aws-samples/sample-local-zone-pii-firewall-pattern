@@ -46,7 +46,7 @@ pyjwt==2.15.1
 # RSA/EC signature backend required by PyJWT. >=50.0.0 ships a patched OpenSSL
 # and addresses the PKCS#7 Bleichenbacher oracle (CVE-2026-69247), path-building
 # blowup (CVE-2026-69249) and SECT-curve subgroup check (CVE-2026-26007).
-cryptography==50.0.2
+cryptography==51.0.1
 
 # --- Document redaction (Layer 1, multimodal) ---
 # image drawing / blur, PDF assembly. >=13.0.0 closes the JPEG/TIFF/OpenJPEG decoder
