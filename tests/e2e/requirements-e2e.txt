@@ -10,7 +10,7 @@
 pytest>=9.2.0,<10
 # >=2.33.0 avoids the insecure temp-file reuse in extract_zipped_paths (CVE-2026-25645).
 requests>=2.34.2
-boto3>=1.44.15
+boto3>=1.44.18
 # Cognito SRP auth (the app clients only allow USER_SRP_AUTH; the ALB client
 # also has a secret, so SECRET_HASH is required — pycognito handles both).
 pycognito>=2024.5.1
