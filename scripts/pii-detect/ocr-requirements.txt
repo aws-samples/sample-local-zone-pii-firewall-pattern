@@ -6,7 +6,7 @@
 # paddleocr_reader. CPU build only: the paddlepaddle wheel on PyPI is the CPU one.
 # Weights (PP-OCRv6 detection + recognition) are fetched once into
 # /opt/pii-detect/ocr-cache and reused.
-paddleocr==3.7.0
+paddleocr==3.8.0
 # oneDNN is enabled (OCR_ENABLE_MKLDNN=1); it is supported with paddlepaddle 3.2.2,
 # which this service pins. With oneDNN on, a page takes about 3 s on the c7i.2xlarge
 # (measured) and the words match the oneDNN-off output. ocr-setup.sh checks the
