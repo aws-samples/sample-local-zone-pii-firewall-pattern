@@ -2,8 +2,8 @@
 # Pinned for reproducible prototype builds.
 
 # --- Web / API ---
-fastapi==0.165.0
-uvicorn[standard]==0.55.0
+fastapi==0.167.0
+uvicorn[standard]==0.56.0
 pydantic==2.14.4
 # required by FastAPI for multipart /upload. >=0.0.31 also addresses
 # the arbitrary-file-write (CVE-2026-24486) and multipart/querystring DoS chain
@@ -19,13 +19,13 @@ python-multipart==0.0.34
 requests==2.34.2
 
 # --- AWS ---
-boto3==1.44.15                # bedrock-runtime (Converse) + S3 + SNS admin alerts
+boto3==1.44.23                # bedrock-runtime (Converse) + S3 + SNS admin alerts
 
 # --- Admin-authored Layer 1 patterns ---
 # orchestrator/layer1_rules.py runs admin regexes with a per-call timeout, which the
 # standard library's re module cannot do. Bounded matching is the guard against a
 # pattern that backtracks catastrophically on a long document.
-regex==2026.11.30
+regex==2026.12.10
 
 # --- Policy Rules DB + RAG Vector DB + Chat Sessions DB (PostgreSQL on the Vault host) ---
 # rulesdb/ + vectordb/ + sessionsdb/ use psycopg 3 when RULESDB_URL / VECTORDB_URL /
@@ -33,8 +33,8 @@ regex==2026.11.30
 # with credentials from Vault, see db_connection.py); without
 # them the clients fall back to an in-memory dev store. [binary] bundles libpq so no
 # pg_config / libpq-dev is needed on the Backend; psycopg-pool adds the optional pool.
-psycopg[binary]==3.3.9
-psycopg-pool==3.3.3
+psycopg[binary]==3.3.10
+psycopg-pool==3.3.4
 
 # --- Auth (app-layer Cognito JWT verification; defense-in-depth) ---
 # decode and verify JWTs: RS256 (Cognito) + ES256 (ALB x-amzn-oidc-data).
